@@ -31,9 +31,8 @@ async function openSidebar(page) {
   await page.bringToFront();
   const sidebar = page.locator('[data-project-sidebar]');
   if (await sidebar.isVisible()) return sidebar;
-  // The OS pointer can already be at this corner when the project window opens.
-  await page.locator('[data-titlebar] [data-add-workbench]').hover();
-  await page.locator('[data-project-sidebar-trigger]').first().hover();
+  // Down opens a temporary preview. Clicking pins the sidebar.
+  await page.locator('[data-project-sidebar-trigger]').first().press('ArrowDown');
   await sidebar.waitFor();
   return sidebar;
 }
@@ -81,17 +80,15 @@ async function assertDarkChatFrame(page) {
     [tabX, bottom - 1], [tabX, bottom], [tabX, bottom + 1],
     [firstEdge, 2], [firstEdge + 1, 2],
   ] });
-  const surface = [25, 25, 25], black = [0, 0, 0];
-  assert.deepEqual(colors.slice(0, 4), [surface, surface, surface, surface], 'the chat title and body meet without a line');
-  const gray = [43, 43, 43];
-  assert.deepEqual(colors.slice(4, 7), [[32, 32, 32], gray, surface], 'the editor has a one-pixel gray rule');
+  const surface = [25, 25, 25], bar = [32, 32, 32], line = [53, 53, 53];
+  assert.deepEqual(colors.slice(0, 4), [bar, line, surface, surface], 'one line under the chat header');
+  assert.deepEqual(colors.slice(4, 7), [bar, line, surface], 'one line under the editor header');
   assert.deepEqual(colors.slice(13, 16), [surface, surface, surface], 'the selected tab joins the workbench without a rule');
-  assert.deepEqual(colors[16], gray, 'a gray rule marks the leading edge of the tabs');
-  assert.notDeepEqual(colors[17], gray, 'the leading rule is one pixel wide');
+  assert.deepEqual(colors.slice(16), [surface, surface], 'the selected first tab has no extra leading rule');
   for (const [offset, label] of [[7, 'between titles'], [10, 'between panels']]) {
-    assert.notDeepEqual(colors[offset], black, label);
-    assert.deepEqual(colors[offset + 1], black, label);
-    assert.notDeepEqual(colors[offset + 2], black, label);
+    assert.notDeepEqual(colors[offset], line, label);
+    assert.deepEqual(colors[offset + 1], line, label);
+    assert.notDeepEqual(colors[offset + 2], line, label);
   }
 }
 
@@ -107,30 +104,29 @@ async function checkNavigation(page, chat, output) {
   const canvas = titlebar.locator('[data-workbench-tab="canvas"]');
   const actions = titlebar.locator('[data-workbench-actions]');
   const cutSettings = actions.locator('[data-plugin-settings="cut"]');
-  const disclosure = navigator.locator('[data-project-tab]').filter({
-    has: page.locator('[data-navigation-project][aria-current="page"]'),
-  }).locator('[data-navigation-disclosure]');
+  const disclosure = navigator.locator('[data-project-tab] [data-navigation-project]').first();
   const currentProject = page.url();
   await title.waitFor();
   await page.locator('[data-viewer-pane]').waitFor();
   assert.equal(await edit.getAttribute('aria-selected'), 'true');
   assert.equal(await sidebar.isVisible(), false);
-  /* Cut's layouts (as declared, or for vertical films) once, a menu of them, not the rearranging editor's */
-  assert.equal(await header.locator('[data-layout-trigger]').count() + await actions.locator('[data-layout-trigger][aria-haspopup="menu"]').count(), 1);
+  /* Cut's layout menu once: its presets, Edit layout and the saved ones */
+  assert.equal(await header.locator('[data-layout-trigger]').count() + await actions.locator('[data-layout-trigger][aria-haspopup="dialog"]').count(), 1);
   await cutSettings.waitFor();
   assert.deepEqual(await edit.evaluate(tab => {
     const style = getComputedStyle(tab.parentElement);
     return [style.minWidth, style.borderRadius];
   }), ['120px', '0px'], 'workbench tabs use the v0.4.1 shape and minimum width');
+  const titleStart = (await title.boundingBox()).x;
   const divider = chat.getByRole('separator', { name: 'Resize the chat' });
   for (const key of [null, 'ArrowRight', 'ArrowLeft']) {
     if (key) await divider.press(key);
     const [bar, conversation] = await Promise.all([titlebar.boundingBox(), chat.boundingBox()]);
-    assert.equal(bar.height, 32);
+    assert.equal(bar.height, 36);
     assert.equal(conversation.x, 0);
     assert.equal(conversation.y, bar.y + bar.height);
     const [left, label, control] = await Promise.all([header, title, cutSettings].map(item => item.boundingBox()));
-    assert.ok(Math.abs((label.x + label.width / 2) - (left.x + left.width / 2)) <= 1, 'the title stays centered while the chat resizes');
+    assert.ok(label.x === titleStart && label.x + label.width <= left.x + left.width, 'the title stays aligned at the left while the chat resizes');
     assert.ok(control.x >= left.x + left.width, 'Cut settings belongs to the editor header');
   }
   const original = await chat.boundingBox();
@@ -139,10 +135,9 @@ async function checkNavigation(page, chat, output) {
   await page.evaluate(() => { document.documentElement.dataset.theme = 'dark'; });
   await assertDarkChatFrame(page);
   await openSidebar(page);
-  assert.equal(await sidebar.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(33, 33, 33)');
+  assert.equal(await sidebar.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(32, 32, 32)');
   const saved = navigator.locator('[data-navigation-session="storyboard"]');
-  assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
-  await disclosure.click();
+  if (await disclosure.getAttribute('aria-expanded') === 'false') await disclosure.click();
   await saved.hover();
   assert.equal(await saved.getAttribute('aria-current'), 'page');
   await page.waitForFunction(() => {
@@ -192,16 +187,16 @@ async function checkNavigation(page, chat, output) {
   await new Promise(resolve => setTimeout(resolve, 200));
   assert.equal(await sidebar.isVisible(), false, 'the preview does not reopen under the stationary pointer');
 
-  // A temporary preview still opens on re-entry and closes on exit, even while its search field is focused.
+  // Search now opens a palette over the workspace.
   await openSidebar(page);
-  const search = sidebar.getByRole('searchbox');
-  await search.click();
+  await sidebar.locator('[data-navigation-search]').click();
+  const search = page.locator('[data-search-palette]').getByRole('combobox');
   await search.fill('Work');
-  await disclosure.waitFor();
-  await edit.hover();
-  await sidebar.waitFor({ state: 'hidden' });
-  await trigger.focus();
-  await page.keyboard.press('Enter');
+  await page.getByRole('option').filter({ hasText: 'Workspace' }).first().waitFor();
+  await search.press('Escape');
+  await search.waitFor({ state: 'hidden' });
+  await closeSidebar(page);
+  await trigger.press('ArrowDown');
   await navigator.waitFor();
   await page.keyboard.press('Escape');
   await sidebar.waitFor({ state: 'hidden' });
@@ -241,7 +236,7 @@ async function checkNavigation(page, chat, output) {
   await name.press('Enter');
   await header.getByRole('button', { name: 'Rough cut updated' }).waitFor();
 
-  // The sidebar's pages take the place of the chat and the editor, right of it; picked again, the project is back.
+  // Picking Community again keeps it open. Picking the current chat brings the project back.
   await openSidebar(page);
   await navigator.locator('[data-navigation-page="projects"]').click();
   const library = page.locator('[data-side-page-host="projects"]');
@@ -253,6 +248,9 @@ async function checkNavigation(page, chat, output) {
   await library.waitFor({ state: 'detached' });
   await openSidebar(page);
   await navigator.locator('[data-navigation-page="community"][aria-current="page"]').click();
+  await page.locator('[data-side-page-host="community"]').waitFor();
+  await openSidebar(page);
+  await navigator.locator('[data-navigation-session="rough-cut"]').click();
   await page.locator('[data-side-page-host]').waitFor({ state: 'detached' });
 
   // A new native project opens in its own window view. Closing it restores the original conversation.
@@ -260,17 +258,18 @@ async function checkNavigation(page, chat, output) {
   await navigator.locator('[data-navigation-new-project]').click();
   const opened = await until(async () => page.context().pages().find(p => p.url() !== currentProject && /\/projects\//.test(p.url())));
   await opened.locator('[data-titlebar] [data-workbench-tab="cut"][aria-selected="true"]').waitFor();
+  // Until the new view is raised the pointer still belongs to the previous page.
+  await opened.waitForFunction(() => document.hasFocus());
   const otherSidebar = await openSidebar(opened);
-  const currentRow = otherSidebar.locator('[data-project-tab]').filter({ has: opened.locator('[data-navigation-project][aria-current="page"]') });
-  await currentRow.hover();
-  await currentRow.locator('[data-project-more]').click();
-  await opened.getByRole('menuitem', { name: 'Close tab' }).click();
+  const openedId = new URL(opened.url()).pathname.split('/').pop();
+  await otherSidebar.locator(`[data-navigation-project="${openedId}"]`).hover();
+  await otherSidebar.locator(`[data-project-more="${openedId}"]`).click();
+  await opened.getByRole('menuitem', { name: 'Remove project', exact: true }).click();
   await until(async () => opened.isClosed());
   await openSidebar(page);
-  const active = navigator.locator('[data-navigation-project][aria-current="page"]');
-  assert.equal(await active.getAttribute('data-navigation-project'), new URL(currentProject).pathname.split('/').pop());
-  await active.click();
-  await sidebar.waitFor({ state: 'hidden' });
+  await navigator.locator(`[data-navigation-project="${openedId}"]`).waitFor({ state: 'detached' });
+  await navigator.locator('[data-navigation-session="rough-cut"][aria-current="page"]').waitFor();
+  await closeSidebar(page);
   await header.locator('[data-conversation-title="rough-cut"]').waitFor();
   const closeCanvas = titlebar.locator('[data-close-workbench="canvas"]');
   const selectedEdit = titlebar.locator('[data-workbench-tab="cut"][aria-selected="true"]');
@@ -349,7 +348,7 @@ async function checkNavigation(page, chat, output) {
 /** Pixel-check adjacent pane edges, with panel contents hidden to distinguish chrome from film imagery. */
 async function assertThinSeams(page,label) {
   const samples=await page.evaluate(()=>{
-    const selectors={chat:'#of-chat',library:'[data-workspace-library]',viewer:'[data-viewer-pane]',layers:'[data-workspace-layers]',inspector:'[data-workspace-inspector]',timeline:'[data-workspace-timeline]',canvas:'[data-workspace-canvas]'};
+    const selectors={chat:'#of-chat',library:'[data-workspace-library]',viewer:'[data-viewer-pane]',layers:'[data-workspace-layers]',inspector:'[data-workspace-inspector]',timeline:'[data-workspace-timeline]',canvas:'[data-studio-canvas]'};
     const panes=Object.entries(selectors).flatMap(([name,selector])=>{const el=document.querySelector(selector);if(!el?.checkVisibility({checkVisibilityCSS:true}))return[];const r=el.getBoundingClientRect();return[{name,x:r.left,y:r.top,width:r.width,height:r.height}];});
     const nativeBounds=document.getElementById('of-chat')?.hasAttribute('data-workspace-bounds');
     const bands=[];
@@ -358,31 +357,40 @@ async function assertThinSeams(page,label) {
       const overlapY=Math.min(a.y+a.height,b.y+b.height)-Math.max(a.y,b.y);
       const overlapX=Math.min(a.x+a.width,b.x+b.width)-Math.max(a.x,b.x);
       if(Math.abs(left.x+left.width+1-right.x)<.01&&overlapY>20)bands.push({name:`${left.name}|${right.name}`,vertical:true,x:Math.round(left.x+left.width),y:Math.floor(Math.max(a.y,b.y)+overlapY*.47)});
-      if(!nativeBounds&&Math.abs(left.x+left.width-right.x)<.01&&overlapY>20&&(left.name==='chat'||right.name==='chat'))bands.push({name:`${left.name}|${right.name}`,vertical:true,x:Math.round(left.name==='chat'?left.x+left.width-1:right.x),y:Math.floor(Math.max(a.y,b.y)+overlapY*.47)});
+      const isColumn = pane => pane.name === 'chat' || pane.name === 'library';
+      if (!nativeBounds && Math.abs(left.x + left.width - right.x) < .01 && overlapY > 20 && (isColumn(left) || isColumn(right))) {
+        bands.push({name: `${left.name}|${right.name}`, frame: true, vertical: true,
+          x: Math.round(isColumn(left) ? left.x + left.width - 1 : right.x), y: Math.floor(Math.max(a.y,b.y) + overlapY * .47)});
+      }
+      if (top.name === 'library' && bottom.name === 'chat' && Math.abs(top.y + top.height - bottom.y) < .01 && overlapX > 20) {
+        bands.push({name: 'library/chat', frame: true, vertical: false, x: Math.floor(top.x + overlapX * .47), y: Math.round(bottom.y - 1)});
+      }
       if(Math.abs(top.y+top.height+1-bottom.y)<.01&&overlapX>20)bands.push({name:`${top.name}/${bottom.name}`,vertical:false,x:Math.floor(Math.max(a.x,b.x)+overlapX*.47),y:Math.round(top.y+top.height)});
     }
     const style=document.createElement('style');style.id='divider-pixel-fixture';
     const all=Object.values(selectors).join(',');
     style.textContent=`${all}{background:rgb(70,80,90)!important;box-shadow:none!important;} ${Object.values(selectors).map(selector=>`${selector} > *`).join(',')}{visibility:hidden!important;} .workspace-resize-handle{visibility:visible!important;}`;
     document.head.append(style);
-    return {bands,panes,dark:document.documentElement.dataset.theme==='dark',color:getComputedStyle(document.documentElement).getPropertyValue('--dock-line').trim()};
+    const theme = getComputedStyle(document.documentElement);
+    return {bands, panes, color: theme.getPropertyValue('--dock-line').trim(), frame: theme.getPropertyValue('--frame-line').trim()};
   });
   try {
     assert.ok(samples.bands.length>=2,`${label}: multiple boundaries are exercised`);
     await page.locator('[data-titlebar] [data-add-workbench]').focus();await page.mouse.move(800,16);
     const read=async()=>{
       const png=await page.screenshot({scale:'css'});
-      return page.evaluate(async({data,bands,color})=>{
+      return page.evaluate(async({data,bands,color,frame})=>{
         const img=new Image();img.src=`data:image/png;base64,${data}`;await img.decode();
         const canvas=document.createElement('canvas');canvas.width=img.width;canvas.height=img.height;const ctx=canvas.getContext('2d');
-        ctx.fillStyle=color;ctx.fillRect(0,0,1,1);const line=[...ctx.getImageData(0,0,1,1).data];ctx.drawImage(img,0,0);
-        return {line,bands:bands.map(b=>({...b,pixels:Array.from({length:7},(_,i)=>[...ctx.getImageData(b.x+(b.vertical?i-3:0),b.y+(b.vertical?0:i-3),1,1).data])}))};
+        const rgba = value => { ctx.fillStyle=value; ctx.fillRect(0,0,1,1); return [...ctx.getImageData(0,0,1,1).data]; };
+        const line=rgba(color), frameLine=rgba(frame);
+        ctx.drawImage(img,0,0);
+        return {line,frameLine,bands:bands.map(b=>({...b,pixels:Array.from({length:7},(_,i)=>[...ctx.getImageData(b.x+(b.vertical?i-3:0),b.y+(b.vertical?0:i-3),1,1).data])}))};
       },{data:png.toString('base64'),...samples});
     };
     const check = result => {
       for (const band of result.bands) {
-        const chatEdge = band.vertical && band.name.split('|').includes('chat');
-        const line = chatEdge && samples.dark ? [0, 0, 0, 255] : result.line;
+        const line = band.frame ? result.frameLine : result.line;
         for (let i = 0; i < 7; i++) {
           assert.deepEqual(band.pixels[i], i === 3 ? line : [70, 80, 90, 255],
             `${label} ${band.name}: expected a single-pixel divider at (${band.x}, ${band.y}), offset ${i - 3}; panes ${JSON.stringify(samples.panes)}`);
@@ -395,7 +403,7 @@ async function assertThinSeams(page,label) {
   } finally {await page.evaluate(()=>document.getElementById('divider-pixel-fixture')?.remove());}
 }
 
-test('desktop sidebar folds, returns pinned chats, and shows reply toolbars on hover', { timeout: 90_000 }, async () => {
+test('desktop sidebar folds, reorders and returns pinned chats, and shows reply toolbars on hover', { timeout: 90_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), 'of-desktop-pinned-'));
   let app, browser;
   try {
@@ -405,7 +413,7 @@ test('desktop sidebar folds, returns pinned chats, and shows reply toolbars on h
     const stamp = new Date().toISOString();
     const saved = (id, title, flags = {}) => ({ id, title, turns: 1, createdAt: stamp, updatedAt: stamp, ...flags });
     for (const [root, sessions] of [
-      [first, [saved('storyboard', 'Storyboard', { turns: 2 })]],
+      [first, [saved('storyboard', 'Storyboard', { turns: 2 }), saved('notes', 'Notes')]],
       [second, [saved('rough-cut', 'Rough cut', { pinned: true }), saved('old-take', 'Old take', { pinned: true, archived: true })]],
     ]) {
       await mkdir(root, { recursive: true });
@@ -467,7 +475,7 @@ test('desktop sidebar folds, returns pinned chats, and shows reply toolbars on h
     const sidebar = page.locator('[data-project-sidebar][data-docked]');
     const pinned = sidebar.getByRole('region', { name: 'Pinned' });
     const pinnedToggle = pinned.getByRole('button', { name: 'Pinned', exact: true });
-    const projectsToggle = sidebar.getByRole('button', { name: 'My projects', exact: true });
+    const projectsToggle = sidebar.locator('h2').getByRole('button', { name: 'Projects', exact: true });
     const group = name => sidebar.locator('[data-navigation-project-group]').filter({
       has: page.locator('[data-navigation-project]').filter({ hasText: name }),
     });
@@ -477,6 +485,10 @@ test('desktop sidebar folds, returns pinned chats, and shows reply toolbars on h
     const secondRow = secondGroup.locator('[data-navigation-project]');
     const storyboard = '[data-navigation-session="storyboard"]';
     const roughCut = '[data-navigation-session="rough-cut"]';
+    const notes = '[data-navigation-session="notes"]';
+    const sessionsOf = list => list.locator('[data-navigation-session]').evaluateAll(rows => rows.map(row => row.dataset.navigationSession));
+    const projectOrder = () => sidebar.locator('[data-navigation-project-group]').evaluateAll(groups => groups.map(group => group.dataset.navigationProjectGroup));
+    const top = { targetPosition: { x: 20, y: 3 } };
     await pinned.locator(roughCut).waitFor();
     const pinnedArrow = pinnedToggle.locator('svg');
     const projectsArrow = projectsToggle.locator('svg');
@@ -488,6 +500,22 @@ test('desktop sidebar folds, returns pinned chats, and shows reply toolbars on h
     await projectsToggle.hover();
     assert.equal(await opacity(pinnedArrow), '0');
     assert.equal(await opacity(projectsArrow), '1');
+    /* a project's folder is open while its conversations show, shut while folded, and stays a folder pointed at */
+    const folder = firstRow.locator('[data-navigation-disclosure]');
+    const shape = () => folder.evaluate(icon => icon.classList.contains('lucide-folder-open') ? 'open' : icon.classList.contains('lucide-folder-closed') ? 'shut' : 'other');
+    if (await firstRow.getAttribute('aria-expanded') === 'false') await firstRow.click();
+    assert.equal(await shape(), 'open');
+    await firstRow.hover();
+    assert.equal(await shape(), 'open');
+    assert.equal(await opacity(folder), '1');
+    await firstRow.click();
+    assert.equal(await shape(), 'shut');
+    await firstRow.click();
+    assert.equal(await shape(), 'open');
+    /* a conversation's name lines up with its project's */
+    await firstGroup.locator(storyboard).waitFor();
+    const nameX = async locator => (await locator.boundingBox()).x;
+    assert.ok(Math.abs(await nameX(firstRow.getByText('First film', { exact: true })) - await nameX(firstGroup.locator(storyboard).getByText('Storyboard', { exact: true }))) <= 1);
     await pinnedToggle.click();
     await pinned.locator(roughCut).waitFor({ state: 'hidden' });
     assert.equal(await firstRow.isVisible(), true);
@@ -507,7 +535,23 @@ test('desktop sidebar folds, returns pinned chats, and shows reply toolbars on h
     assert.ok((await pinned.boundingBox()).y < (await firstRow.boundingBox()).y);
     assert.equal(await sidebar.locator('[data-navigation-session="old-take"]').count(), 0);
 
+    /* a project's conversations, dragged into another order, keep it after a reload */
     if (await firstRow.getAttribute('aria-expanded') === 'false') await firstRow.click();
+    await firstGroup.locator(notes).waitFor();
+    const [upper, lower] = await sessionsOf(firstGroup);
+    await firstGroup.locator(`[data-navigation-session="${lower}"]`).dragTo(firstGroup.locator(`[data-navigation-session="${upper}"]`), top);
+    await until(async () => (await sessionsOf(firstGroup)).join() === [lower, upper].join(), 3000);
+    /* and the projects too: the second dragged above the first */
+    const projectsBefore = await projectOrder();
+    const [firstListed, secondListed] = projectsBefore;
+    const heading = id => sidebar.locator(`[data-navigation-project="${id}"]`);
+    await heading(secondListed).dragTo(heading(firstListed), top);
+    await until(async () => (await projectOrder()).slice(0, 2).join() === [secondListed, firstListed].join(), 3000);
+    await page.reload();
+    await firstGroup.locator(notes).waitFor();
+    assert.deepEqual(await sessionsOf(firstGroup), [lower, upper]);
+    assert.deepEqual((await projectOrder()).slice(0, 2), [secondListed, firstListed]);
+
     const pinMenu = page.locator('#ctxmenu-pin');
     await firstGroup.locator(storyboard).click({ button: 'right' });
     assert.match(await pinMenu.innerText(), /^Pin\b/);
@@ -516,15 +560,28 @@ test('desktop sidebar folds, returns pinned chats, and shows reply toolbars on h
     await pinnedStory.waitFor();
     assert.equal(await pinnedStory.getAttribute('aria-current'), 'page');
     assert.equal(await firstGroup.locator(storyboard).count(), 0);
-    await until(async () => readSessions(first).sessions[0].pinned === true);
+    await until(async () => readSessions(first).sessions.find(session => session.id === 'storyboard').pinned === true);
 
-    await firstRow.click();
+    /* a conversation dragged onto Pinned is pinned where it is dropped; the pinned reorder among themselves */
+    await firstGroup.locator(notes).dragTo(pinned.locator(roughCut), top);
+    await pinned.locator(notes).waitFor();
+    await until(async () => readSessions(first).sessions.find(session => session.id === 'notes').pinned === true);
+    const pinnedNow = await sessionsOf(pinned);
+    assert.ok(pinnedNow.indexOf('notes') < pinnedNow.indexOf('rough-cut'), `dropped above Rough cut: ${pinnedNow}`);
+    const last = pinnedNow.at(-1);
+    await pinned.locator(`[data-navigation-session="${last}"]`).dragTo(pinned.locator(`[data-navigation-session="${pinnedNow[0]}"]`), top);
+    await until(async () => (await sessionsOf(pinned))[0] === last, 3000);
+    await pinned.locator(notes).dragTo(firstRow);
+    await firstGroup.locator(notes).waitFor();
+    await until(async () => readSessions(first).sessions.find(session => session.id === 'notes').pinned === false);
+
+    if (await firstRow.getAttribute('aria-expanded') === 'true') await firstRow.click();
     await pinnedStory.dragTo(secondRow);
     assert.equal(await pinnedStory.count(), 1, 'another project rejects the drop');
     await pinnedStory.dragTo(firstRow);
     await firstGroup.locator(storyboard).waitFor();
     assert.equal(await pinnedStory.count(), 0);
-    await until(async () => readSessions(first).sessions[0].pinned === false);
+    await until(async () => readSessions(first).sessions.find(session => session.id === 'storyboard').pinned === false);
 
     await pinned.locator(roughCut).dragTo(secondRow);
     await secondGroup.locator(roughCut).waitFor();
@@ -556,6 +613,118 @@ test('desktop sidebar folds, returns pinned chats, and shows reply toolbars on h
   }
 });
 
+test('Remove project hides only the sidebar row until the project is reopened, with or without an open tab', { timeout: 90_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'of-desktop-sidebar-remove-'));
+  let app, browser;
+  try {
+    prepare(dir);
+    app = await launch({ dir, cdpPort: await port() });
+    await waitForCdp(app.cdp);
+    browser = await chromium.connectOverCDP(app.cdp);
+    const context = browser.contexts()[0];
+    await context.addInitScript(() => localStorage.setItem('openfilm.language', 'en'));
+    const run = await until(async () => JSON.parse(await readFile(join(dir, 'home/run.json'), 'utf8')));
+    const pageAt = path => until(async () => context.pages().find(p => p.url().startsWith(run.origin) && new URL(p.url()).pathname === path));
+    const home = await pageAt('/');
+    await home.locator('[data-project-browser]').waitFor();
+    const response = await fetch(`${run.origin}/api/projects`, {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-studio-key': run.key }, body: JSON.stringify({ name: 'Sidebar film' }),
+    });
+    assert.ok(response.ok);
+    const { project: { id } } = await response.json();
+    const row = `[data-navigation-project="${id}"]`;
+    const card = home.locator(`[data-browser-item="project:${id}"]`);
+    const open = async () => {
+      await card.dblclick();
+      const page = await pageAt(`/projects/${id}`);
+      await page.locator(`[data-project-tab] ${row}`).waitFor();
+      return page;
+    };
+
+    // A listed project with no tab can be removed via the row's context menu.
+    await home.reload();
+    await home.locator('[data-project-sidebar-trigger]').first().click();
+    await home.locator(row).click({ button: 'right' });
+    await home.getByRole('menuitem', { name: 'Remove project', exact: true }).click();
+    await home.locator(row).waitFor({ state: 'detached' });
+    const page = await open();
+
+    // The same command in More closes the tab, leaving its card available on the Projects page.
+    await page.locator(row).hover();
+    await page.locator(`[data-project-more="${id}"]`).click();
+    const remove = page.getByRole('menuitem', { name: 'Remove project', exact: true });
+    assert.equal(await remove.evaluate(button => button.previousElementSibling?.getAttribute('role')), 'separator');
+    await remove.click();
+    await until(async () => page.isClosed());
+    await home.locator('[data-project-sidebar][data-docked]').waitFor();
+    await home.locator(row).waitFor({ state: 'detached' });
+    assert.deepEqual(await home.evaluate(async () => (await window.openfilmNative.tabs.list()).tabs), []);
+    await open();
+  } finally {
+    await browser?.close();
+    if (app) await quit(app.child);
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
+test('deleting the current project in Projects shows the remaining films without opening one', { timeout: 90_000 }, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'of-desktop-project-deletion-'));
+  let app, browser;
+  try {
+    prepare(dir);
+    app = await launch({ dir, cdpPort: await port() });
+    await waitForCdp(app.cdp);
+    browser = await chromium.connectOverCDP(app.cdp);
+    const context = browser.contexts()[0];
+    await context.addInitScript(() => localStorage.setItem('openfilm.language', 'en'));
+    const run = await until(async () => JSON.parse(await readFile(join(dir, 'home/run.json'), 'utf8')));
+    const pageAt = path => until(async () => context.pages().find(p => p.url().startsWith(run.origin) && new URL(p.url()).pathname === path));
+    const home = await pageAt('/');
+    // Home has already read the empty library. It must refresh when the deleted tab gives way to it.
+    await home.locator('[data-project-browser]').waitFor();
+    const open = async name => {
+      const response = await fetch(`${run.origin}/api/projects`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'x-studio-key': run.key }, body: JSON.stringify({ name }),
+      });
+      assert.ok(response.ok);
+      const { project } = await response.json();
+      await home.evaluate(id => window.openfilmNative.tabs.open(id), project.id);
+      const page = await pageAt(`/projects/${project.id}`);
+      await page.locator(`[data-project-navigation-ready="${project.id}"]`).waitFor();
+      return { id: project.id, page };
+    };
+    const other = await open('Surviving film');
+    const current = await open('Deleted film');
+    await current.page.locator('[data-project-sidebar-trigger]').first().click();
+    await current.page.locator('[data-navigation-page="projects"]').click();
+    const card = id => `[data-browser-item="project:${id}"]`;
+    await current.page.locator(card(current.id)).click({ button: 'right' });
+    await current.page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+    // A slow delete response leaves the project event stream as the first notice the desktop receives.
+    const releaseDelete = Promise.withResolvers();
+    await current.page.route(`**/api/projects/${current.id}`, async route => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      const response = await route.fetch();
+      await releaseDelete.promise;
+      if (!current.page.isClosed()) await route.fulfill({ response });
+    });
+    try {
+      await current.page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+      await until(async () => (await home.evaluate(() => window.openfilmNative.tabs.list())).tabs.length === 1);
+    } finally { releaseDelete.resolve(); }
+    const tabs = await home.evaluate(async () => (await window.openfilmNative.tabs.list()).tabs);
+    assert.deepEqual(tabs.map(tab => [tab.projectId, tab.active]), [[other.id, false]]);
+    await home.locator(card(other.id)).waitFor();
+    assert.equal(await home.locator(card(current.id)).count(), 0);
+    await home.locator(card(other.id)).dblclick();
+    await until(async () => (await home.evaluate(() => window.openfilmNative.tabs.list())).tabs[0]?.active);
+  } finally {
+    await browser?.close();
+    if (app) await quit(app.child);
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  }
+});
+
 test('desktop Cut keeps its docked panels and Canvas has a simpler toolbar', { timeout: 120_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(),'of-desktop-workspace-'));
   let app, browser, page;
@@ -575,7 +744,8 @@ test('desktop Cut keeps its docked panels and Canvas has a simpler toolbar', { t
     await waitForCdp(app.cdp);
     browser=await chromium.connectOverCDP(app.cdp);
     const run=await until(async()=>JSON.parse(await readFile(join(dir,'home','run.json'),'utf8')),60_000);
-    const response=await fetch(`${run.origin}/api/open`,{method:'POST',headers:{'content-type':'application/json','x-studio-key':run.key},body:JSON.stringify({path:root,fallback:0})});
+    // The Studio service can be ready before the Projects page subscribes to open requests.
+    const response=await fetch(`${run.origin}/api/open`,{method:'POST',headers:{'content-type':'application/json','x-studio-key':run.key},body:JSON.stringify({path:root,fallback:0,pages:1})});
     assert.equal(response.ok,true);
     page=await until(async()=>browser.contexts()[0].pages().find(p=>/\/projects\//.test(p.url())));
     page.setDefaultTimeout(10_000);
@@ -671,6 +841,8 @@ test('desktop Cut keeps its docked panels and Canvas has a simpler toolbar', { t
     await page.waitForFunction(() => document.getElementById('of-chat')?.dataset.side === 'right');
     await page.reload();
     await page.waitForFunction(() => document.getElementById('of-chat')?.dataset.side === 'right');
+    await page.locator('[data-workspace-timeline]').waitFor();
+    await page.locator('[data-viewer-pane]').waitFor();
     for (const theme of ['light', 'dark']) {
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
       await assertThinSeams(page, `docked-right-chat/${theme}`);

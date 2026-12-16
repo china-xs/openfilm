@@ -64,9 +64,10 @@ const p = (id: string) => `projects/${encodeURIComponent(id)}`;
 export const filmApi = {
   film: (id: string, signal?: AbortSignal) => projectCalls.read(id, signal) as Promise<ProjectFilm>,
   /** the film changed by ops from the revision `base` (`undo`: the edit puts back an earlier one: Studio keeps the
-      person's edits over an agent's writes until then) */
+      person's edits over an agent's writes until then); `view`: the revision of the film `base` named with these ops
+      done, the one written unless the file had changed meanwhile (the next edit's base while that one is shown) */
   edit: (id: string, base: string | null, ops: FilmOp[], undo = false) =>
-    film().post<{ text: string; rev: string; value: FilmOfApi; doc: FilmOfApi; rebased: boolean }>(`${p(id)}/edit`, { base, ops, ...(undo ? { undo: true } : {}) }),
+    film().post<{ text: string; rev: string; view?: string; value: FilmOfApi; doc: FilmOfApi; rebased: boolean }>(`${p(id)}/edit`, { base, ops, ...(undo ? { undo: true } : {}) }),
   /** the film started as it is, empty, in a project with no film yet: film.html written (nothing done to one with a film) */
   startFilm: (id: string) => film().post<{ rev: string }>(`${p(id)}/film`),
   get readPage() { return projectCalls.readPage; },
@@ -89,16 +90,38 @@ export const filmApi = {
   setCover: (id: string, from: { file: Blob } | { path: string } | { ms: number }) => ('ms' in from
     ? film().post<{ cover: number | null }>(`${p(id)}/cover/frame`, from).then((r) => r.cover)
     : projectCalls.setCover(id, from)),
-  /** its markers (`.openfilm/markers.json`, the edit's lib/markers): the whole list, read and written */
+  /** its markers (`.openfilm/markers.json`, the edit's lib/markers): the whole list, read and written; with `base`
+      (the list `markers` was made from) only what changed is written, so markers another page wrote meanwhile stay */
   markers: (id: string) => film().get<{ markers: unknown }>(`${p(id)}/markers`).then((r) => r.markers),
-  putMarkers: (id: string, markers: unknown[]) => film().put<{ markers: unknown }>(`${p(id)}/markers`, { markers }).then((r) => r.markers),
+  putMarkers: (id: string, markers: unknown[], base?: unknown[]) =>
+    film().put<{ markers: unknown }>(`${p(id)}/markers`, { markers, ...(base ? { base } : {}) }).then((r) => r.markers),
+  /** the markers as kept, each time any page writes them */
+  markerChanges: (id: string, on: (markers: unknown) => void) => film().events(id, (data) => {
+    if (typeof data === 'object' && data !== null && (data as { type?: unknown }).type === 'markers') on((data as { markers?: unknown }).markers);
+  }),
   get freezeFrame() { return projectCalls.freezeFrame; },
   /** the editor's settings of the film (`.openfilm/settings.json`): its frame rate, its tracks' names and heights, motion blur */
   settings: (id: string) => film().get<{ settings: FilmProjectSettings }>(`${p(id)}/settings`).then((r) => r.settings),
   /** change some of them (null takes one away); answers them all as kept */
   patchSettings: (id: string, patch: { fps?: number | null; trackNames?: FilmProjectSettings['trackNames'] | null; trackHeights?: FilmProjectSettings['trackHeights'] | null; motionBlur?: FilmMotionBlur | null }) =>
     film().patch<{ settings: FilmProjectSettings }>(`${p(id)}/settings`, patch).then((r) => r.settings),
+  /** the project's timelines (server/timelines.mjs), asked of it or of any of them: the main one first */
+  timelines: (id: string) => film().get<{ timelines: FilmTimeline[] }>(`${p(id)}/timelines`).then((r) => r.timelines),
+  /** a new timeline: blank (`from` null), or a copy of the one in folder `from` ('' the main one); the list, and the one made */
+  newTimeline: (id: string, name: string, from: string | null) =>
+    film().post<{ timelines: FilmTimeline[]; made: FilmTimeline | null }>(`${p(id)}/timelines`, { name, ...(from === null ? {} : { from }) }),
+  renameTimeline: (id: string, folder: string, name: string) =>
+    film().patch<{ timelines: FilmTimeline[] }>(`${p(id)}/timelines`, { folder, name }).then((r) => r.timelines),
+  orderTimelines: (id: string, order: string[]) => film().patch<{ timelines: FilmTimeline[] }>(`${p(id)}/timelines`, { order }).then((r) => r.timelines),
+  /** to OpenFilm's recycle bin; the main one is never deleted */
+  deleteTimeline: (id: string, folder: string) => film().delete<{ timelines: FilmTimeline[] }>(`${p(id)}/timelines?folder=${encodeURIComponent(folder)}`).then((r) => r.timelines),
+  /** the one in `folder` made the main one: the two films swap places */
+  /** `mainName`: what the main one is called while never named (the editor's "Timeline 01"), kept in its new folder */
+  mainTimeline: (id: string, folder: string, mainName?: string) => film().post<{ timelines: FilmTimeline[] }>(`${p(id)}/timelines/main`, { folder, ...(mainName ? { mainName } : {}) }).then((r) => r.timelines),
 };
+
+/** One of a project's timelines: its folder ('' the main one, film.html), its name ('' the main one never named), the project it is opened as. */
+export interface FilmTimeline { folder: string; name: string; main: boolean; id: string; nests: string[] }
 
 /*
  * The library drawer's film panes, which Cut fills (each also the drawer's own, studio/parts `drawer.captions`,
@@ -142,27 +165,45 @@ export function filmOf(projectId: string): {
 
 /**
  * A project made a film of the Community (studio/parts `community.film`), by the film library's routes: what of it
- * would go, its render made (the export queue asked until it is done; a render stopped rejects with code `stopped`),
- * and it shared.
+ * would go, its render made (the export queue asked until it is done; a render stopped, by the queue or by its signal,
+ * rejects with code `stopped`),
+ * what the Community plays cut from it ahead, and it shared.
  */
 const communityFilm: Parts['community.film'] = {
   read: (projectId) => film().get(`${p(projectId)}/community`),
-  render: async (projectId, onProgress) => {
+  bound: (owner, name, all) => film().get<{ project: { id: string; name: string } | null }>(`community/bound?owner=${encodeURIComponent(owner)}&name=${encodeURIComponent(name)}${all ? '&all=1' : ''}`).then((r) => r.project),
+  render: async (projectId, onProgress, signal) => {
     const made = await film().post<{ export?: { id: string } }>(`${p(projectId)}/community/render`);
     const id = made.export?.id;
     if (!id) throw new Error('Studio did not start the render.');
     const stopped = () => Object.assign(new Error('The render stopped.'), { code: 'stopped' });
-    for (;;) {
-      await new Promise((r) => setTimeout(r, 800));
-      const queue = await film().get<{ exports: Array<{ id: string; status: string; progress: number; error?: string }> }>(`${p(projectId)}/exports?view=queue`);
-      const job = queue.exports.find((x) => x.id === id);
-      if (!job || job.status === 'cancelled') throw stopped();
-      if (job.status === 'failed') throw job.error ? new Error(job.error) : stopped();
-      if (job.status === 'done') return;
-      onProgress(job.progress ?? 0);
-    }
+    /* stopped by the person (its signal): the export taken off the queue, as the export queue's own cancel does, and
+       its end waited for (the render it had is back by then) */
+    const stop = () => { void film().delete(`${p(projectId)}/exports/${encodeURIComponent(id)}`).catch(() => {}); };
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
+    try {
+      for (;;) {
+        await new Promise<void>((r) => {
+          const wait = setTimeout(r, 800);
+          signal?.addEventListener('abort', () => { clearTimeout(wait); r(); }, { once: true });
+        });
+        const queue = await film().get<{ exports: Array<{ id: string; status: string; progress: number; error?: string }> }>(`${p(projectId)}/exports?view=queue`);
+        const job = queue.exports.find((x) => x.id === id);
+        if (!job || job.status === 'cancelled') throw stopped();
+        if (job.status === 'failed') throw job.error ? new Error(job.error) : stopped();
+        if (job.status === 'done') return;
+        if (!signal?.aborted) onProgress(job.progress ?? 0);
+      }
+    } finally { signal?.removeEventListener('abort', stop); }
   },
+  /* an export of it made before as its render (never a video picked: River, 2026-12-10, a film's render is what
+     OpenFilm exported of the project) */
+  use: async (projectId, from) => { await film().post(`${p(projectId)}/community/render/use`, { export: from.export }); },
+  prepare: (projectId) => film().post(`${p(projectId)}/community/playback`),
+  same: (projectId, parts) => film().get<{ same: boolean }>(`${p(projectId)}/community/same?parts=${encodeURIComponent(parts.join(','))}`).then((r) => r.same),
   share: (projectId, request) => film().post(`${p(projectId)}/community/share`, request),
+  edit: (request) => film().post('community/edit', request),
   /* its own parts: the edit, and the rest of the media (another's is called by its plugin's name) */
   label: (part) => (part === 'edit' || part === 'media'
     ? { title: lookup(`plugin.film.assetDrawer.shareFilmParts.${part}.title`), note: lookup(`plugin.film.assetDrawer.shareFilmParts.${part}.note`) }

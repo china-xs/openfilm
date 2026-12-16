@@ -9,6 +9,12 @@ import {
 
 const D = FILM_SUBTITLE_DEFAULT;
 
+test('a missing subtitle style leaves original cues intact, including empty timelines', () => {
+  const cue = { startMs: 100, durMs: 400, text: '原文', alt: { en: 'Translation' } };
+  assert.deepEqual(filmSubtitleShown([], null), []);
+  assert.deepEqual(filmSubtitleShown([cue], null), [cue]);
+});
+
 test('a stored style is read field by field; the earlier { look, size } shape still reads', () => {
   assert.deepEqual(parseFilmSubtitleStyle(null), D);
   const old = parseFilmSubtitleStyle({ on: false, look: 'bar', size: 'lg' });
@@ -71,6 +77,10 @@ test('word highlight: the word being said, by its share of the line', () => {
   const timed = { ...cue, words: [{ text: 'aa', startMs: 0, durMs: 900 }, { text: 'bb', startMs: 900, durMs: 100 }] };
   assert.deepEqual(filmSubtitleWords(timed, 700).map((w) => w.text), ['aa', ' ', 'bb']);
   assert.equal(filmSubtitleWords(timed, 700)[0].active, true);
+  const line = { startMs: 0, durMs: 1000, text: 'Café, été, là.', words: ['Café,', 'été,', 'là.'].map((text, i) => ({ text, startMs: i * 300, durMs: 300 })) };
+  assert.equal(filmSubtitleWords(line, 0).map((w) => w.text).join(''), line.text, 'the line\'s own spaces, after a comma and an accent too');
+  const again = { startMs: 0, durMs: 1000, text: 'go, go now!', words: [{ text: 'go,', startMs: 0, durMs: 300 }, { text: 'go', startMs: 300, durMs: 300 }, { text: 'now', startMs: 600, durMs: 400 }] };
+  assert.deepEqual(filmSubtitleWords(again, 400).map((w) => [w.text, w.active]), [['go,', false], [' ', false], ['go', true], [' ', false], ['now', false], ['!', false]], 'each word after the one before it, and what follows the last');
 });
 
 test('files: overlapping lines give way, speakers stay apart from the text', () => {

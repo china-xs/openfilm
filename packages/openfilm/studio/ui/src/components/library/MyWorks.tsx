@@ -13,11 +13,14 @@
  */
 import React from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowLeft, ArrowUpRight, BookOpen, Boxes, Clapperboard, Copy, Ellipsis, EllipsisVertical, FileText, Loader2, MessageCircle, PencilLine, Puzzle, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react';
+import { ArrowLeft, ArrowUpRight, Copy, Ellipsis, EllipsisVertical, FileText, Loader2, PenLine, PencilLine, RefreshCw, Search, Trash2, Upload, X } from 'lucide-react';
+import { ReplyIcon } from '../ReplyIcon';
+import { ARTICLE_ICON, AssetsIcon, FILM_ICON, PLUGIN_ICON, SKILL_ICON } from '../feature-kinds';
 import { LANGUAGES, useLanguage, useT } from '@/i18n';
 import { wordsApi, type EditedField, type WorkWords, type WordsBy } from '@/lib/community-words';
-import { askPublishKind, askShare, askShareFilm, askShareTutorial, filmProject, shareTutorialAgain, shareApi, worksApi, type PublishKind, type Work } from '@/lib/community-share';
+import { askEditFilm, askPublishKind, askShare, askShareFilm, askShareTutorial, shareTutorialAgain, shareApi, worksApi, type PublishKind, type Work } from '@/lib/community-share';
 import { refreshArticles, type TutorialDraft } from '@/lib/community-tutorials';
+import { SKILLS_CHANGED, sourcesApi } from '@/lib/project-sources';
 import { CardButton } from '../Card';
 import { useOwnPacks } from '@/lib/own-packs';
 import { ContextMenu, type ContextMenuEntry } from '../ContextMenu';
@@ -26,17 +29,20 @@ import { Card, CommentThreads, Metrics, Quiet, useCommentsOn } from './StudioPar
 import { Toast, useToast } from '../Toast';
 import studio from './CreatorStudio.module.css';
 import { useSocial } from '@/lib/community-social';
-import { useCached } from '@/lib/community-cache';
+import { dropCached, useCached } from '@/lib/community-cache';
+import { usePart } from '@/studio/parts';
 import { useMyName } from '@/lib/community-profiles';
 
 type State = 'all' | 'listed' | 'reviewing' | 'changes' | 'rejected' | 'drafts' | 'withdrawn';
 type Kind = 'all' | 'pack' | 'film' | 'tutorial' | 'workbench' | 'skill';
-const KIND_ICON = { pack: Boxes, media: Boxes, film: Clapperboard, tutorial: BookOpen, skill: Puzzle, workbench: Puzzle, connector: Puzzle } as const;
+/* as Publish and the Community's chips mark them (feature-kinds) */
+const KIND_ICON = { pack: AssetsIcon, media: AssetsIcon, film: FILM_ICON, tutorial: ARTICLE_ICON, skill: SKILL_ICON, workbench: PLUGIN_ICON, connector: PLUGIN_ICON } as const;
 export const kindOf = (w: Pick<Work, 'kind'>): Exclude<Kind, 'all'> => (w.kind === 'media' ? 'pack' : w.kind === 'connector' ? 'workbench' : w.kind);
 export const TONE: Record<string, string> = {
   listed: 'text-[#2fbf71] before:bg-[#2fbf71]',
   reviewing: 'text-[var(--accent)] before:bg-[var(--accent)]',
   uploading: 'text-[var(--accent)] before:bg-[var(--accent)]',
+  interrupted: 'text-[var(--warn)] before:bg-[var(--warn)]',
   changes: 'text-[var(--warn)] before:bg-[var(--warn)]',
   rejected: 'text-[var(--danger,#e5484d)] before:bg-[var(--danger,#e5484d)]',
   withdrawn: 'text-[var(--text-muted)] before:bg-[var(--text-faint)]',
@@ -48,7 +54,8 @@ const COLUMNS = 'grid-cols-[20px_minmax(220px,1fr)_100px_88px_84px_56px_48px_48p
 const TABLE_MIN = 'min-w-[860px]';
 const BOX = 'h-[15px] w-[15px] shrink-0 cursor-pointer accent-[var(--accent)]';
 /* in the order the Community lists them everywhere: films, plugins, skills, assets, then articles */
-const KINDS = ['film', 'workbench', 'skill', 'pack', 'tutorial'] as const;
+/* in the Community's order: films, articles, plugins, skills, assets (River, 2026-12-05) */
+const KINDS = ['film', 'tutorial', 'workbench', 'skill', 'pack'] as const;
 /* each kind's way to publish one (the Community's Publish menu), and its guide's name */
 const PUBLISH_OF: Record<Exclude<Kind, 'all'>, { kind: PublishKind; sort?: string; guide: string }> = {
   film: { kind: 'film', guide: 'film' }, workbench: { kind: 'code', sort: 'plugin', guide: 'plugin' }, skill: { kind: 'code', sort: 'skill', guide: 'skill' },
@@ -141,6 +148,10 @@ export function MyWorksPage({ stamp, focus, look, ownSkills, onShareSkill, onFoc
     setChosen(new Set());
     reload();
     if (gone.some((w) => w.kind === 'tutorial')) refreshArticles();
+    /* the Community's lists here read again without them: its plugins and skills (Studio read them again as it
+       deleted), its films */
+    if (gone.some((w) => kindOf(w) === 'skill' || kindOf(w) === 'workbench')) window.dispatchEvent(new Event(SKILLS_CHANGED));
+    if (gone.some((w) => w.kind === 'film')) void sourcesApi.examples({ anew: true });
     if (problem) toast.showError(problem);
     else if (gone.length) toast.show(gone.length === 1 ? t('works.deletedOne').replace('{title}', look(gone[0]!).title) : t('works.deletedMany').replace('{n}', String(gone.length)));
   };
@@ -277,7 +288,8 @@ function BareKind({ kind }: { kind: Exclude<Kind, 'all'> }) {
 /** No work yet: what one may publish, each its own way in (a film's notes once a film of theirs is listed: not yet). */
 export function FirstWork() {
   const t = useT();
-  const kinds: Array<[PublishKind, typeof Boxes]> = [['pack', Boxes], ['film', Clapperboard], ['code', Puzzle]];
+  /* in the Community's order: films, plugins, assets (River, 2026-12-05) */
+  const kinds: Array<[PublishKind, React.ComponentType<{ size?: number; className?: string }>]> = [['film', FILM_ICON], ['code', PLUGIN_ICON], ['pack', AssetsIcon]];
   return (
     <div className="flex flex-col items-center px-6 py-14 text-center" data-works-first="">
       <span className="grid h-14 w-14 place-items-center rounded-full bg-[var(--bg-field)] text-[var(--text-muted)]"><Upload size={22} aria-hidden /></span>
@@ -297,16 +309,28 @@ export function FirstWork() {
   );
 }
 
-/** What publishing a work again starts from here: a film's project, a pack of one's own, a skill of one's own, a tutorial made a draft. */
+/**
+ * Whether a work has versions the person sees: a plugin's or a skill's do (those who installed it are updated, and
+ * each says what changed); a film, a pack, a post is changed and reviewed again, with no version to it (River,
+ * 2026-12-10: "a video has no versions; skills and plugins need them").
+ */
+export const versioned = (work: Pick<Work, 'kind'>) => work.kind === 'skill' || work.kind === 'workbench' || work.kind === 'connector';
+
+/**
+ * What changing a work starts from here, and what its button says: a film edited (its words, its video kept as listed
+ * until a project here is picked to replace it: library/FilmPublishPage FilmEditPage), a pack of one's own, a skill of one's own (its next
+ * version), a tutorial made a draft. Sent back to be changed: 修改后重交.
+ */
 function useAgain(work: Work, ownSkills: Array<{ uid: string; name: string; title: string }>, onShareSkill: (uid: string) => void, listedAs: string | null = null) {
+  const t = useT();
   const packs = useOwnPacks();
   const [owner = '', name = ''] = work.key.replace(/^(films|tutorials)\//, '').replace(/^skill:/, '').split('/');
-  const project = work.kind === 'film' ? filmProject(name) : null;
   const pack = work.kind === 'pack' || work.kind === 'media' ? packs.find((p) => Object.values(p.name).some((n) => n.trim().toLowerCase() === work.title.trim().toLowerCase())) : undefined;
   const skill = ['skill', 'workbench', 'connector'].includes(work.kind) ? ownSkills.find((k) => k.name === name) : undefined;
-  const can = Boolean(project || pack || skill || work.kind === 'tutorial');
+  const can = Boolean(work.kind === 'film' || pack || skill || work.kind === 'tutorial');
+  const label = work.state === 'changes' ? t('works.fix') : versioned(work) ? t('works.shareAgain') : t('works.edit');
   const start = async () => {
-    if (project) { askShareFilm(project); return; }
+    if (work.kind === 'film') { askEditFilm(owner, name); return; }
     if (pack) { askShare([pack.path]); return; }
     if (skill) { onShareSkill(skill.uid); return; }
     if (work.kind === 'tutorial') await shareTutorialAgain(owner, name);
@@ -318,7 +342,31 @@ function useAgain(work: Work, ownSkills: Array<{ uid: string; name: string; titl
   const link = entry?.startsWith('pack:') ? `https://openfilm.dev/packs/${entry.slice(5)}`
     : work.kind === 'tutorial' ? `https://openfilm.dev/tutorials/${owner}/${name}`
       : work.kind === 'film' ? `https://openfilm.dev/films/${owner}/${name}` : `https://openfilm.dev/@${owner}`;
-  return { can, start, listed, link };
+  return { can, start, listed, link, label };
+}
+
+/** Whether a work's upload stopped before the Community had all its files, and nothing sends it any more. */
+export const stoppedOf = (w: Pick<Work, 'state' | 'pending'>): boolean => w.state === 'interrupted' || w.pending === 'interrupted';
+
+/**
+ * A work whose upload stopped (the app quit, or its share failed, and it was not begun again; River, 2026-12-11: such a
+ * film said it was uploading for good): published on from where it was, a film from its project's own Publish page as it was
+ * written (none here: the film's, where one is picked), the files the Community has already not sent again; or that
+ * version taken back, the work as it was before it.
+ */
+function useStopped(work: Work, again: ReturnType<typeof useAgain>) {
+  const filmShare = usePart('community.film');
+  const [owner = '', name = ''] = work.key.replace(/^films\//, '').split('/');
+  const resume = async () => {
+    if (work.kind !== 'film') { await again.start(); return; }
+    const bound = await filmShare?.bound?.(owner, name).catch(() => null);
+    if (bound) askShareFilm(bound.id); else askEditFilm(owner, name);
+  };
+  const drop = async () => {
+    await shareApi.withdraw(work.latest);
+    dropCached('works:mine:');
+  };
+  return { stopped: stoppedOf(work), canResume: work.kind === 'film' || again.can, resume, drop };
 }
 
 /**
@@ -351,11 +399,17 @@ function WorkRow({ work: given, look, when, chosen, onChoose, onOpen, onDelete, 
   const t = useT();
   const work = useCounted(given, look);
   const again = useAgain(work, ownSkills, onShareSkill, look.entry ?? null);
+  const stop = useStopped(work, again);
   const [menu, setMenu] = React.useState<{ x: number; y: number } | null>(null);
   const [problem, setProblem] = React.useState<string | null>(null);
   const listed = work.state === 'listed';
+  const failed = (e: unknown) => setProblem(e instanceof Error ? e.message : String(e));
   const items: ContextMenuEntry[] = [
-    ...(again.can ? [{ id: 'again', label: work.state === 'changes' ? t('works.fix') : t('works.shareAgain'), icon: <RefreshCw size={15} />, onSelect: () => { void again.start().catch((e) => setProblem(e instanceof Error ? e.message : String(e))); } }] : []),
+    /* its upload stopped: published on, or taken back, in place of a change */
+    ...(stop.stopped ? [
+      ...(stop.canResume ? [{ id: 'resume', label: t('works.resume'), icon: <Upload size={15} />, onSelect: () => { void stop.resume().catch(failed); } }] : []),
+      { id: 'drop', label: t('works.dropUpload'), icon: <X size={15} />, onSelect: () => { void stop.drop().catch(failed); } },
+    ] : again.can ? [{ id: 'again', label: again.label, icon: versioned(work) ? <RefreshCw size={15} /> : <PenLine size={15} />, onSelect: () => { void again.start().catch(failed); } }] : []),
     ...(look.onView && listed ? [{ id: 'view', label: t('works.open'), icon: <ArrowUpRight size={15} />, onSelect: look.onView }] : []),
     { id: 'link', label: t('works.copyLink'), icon: <Copy size={15} />, onSelect: () => { void navigator.clipboard.writeText(again.link).catch(() => {}); } },
     { id: 'gap', separator: true },
@@ -382,8 +436,8 @@ function WorkRow({ work: given, look, when, chosen, onChoose, onOpen, onDelete, 
           <span className={`inline-flex items-center gap-1.5 whitespace-nowrap text-[13px] before:h-1.5 before:w-1.5 before:shrink-0 before:rounded-full ${TONE[work.state]}`}>{t(`works.${work.state}`)}</span>
         </span>
         <span className="min-w-0 text-[13px] tabular-nums text-[var(--text-muted)]">
-          v{work.version}
-          {work.pending ? <span className={`block truncate text-[12px] ${work.pending === 'changes' ? 'text-[var(--warn)]' : 'text-[var(--accent)]'}`}>v{work.versions[0]?.version ?? ''} {t(`works.${work.pending}`)}</span> : null}
+          {versioned(work) ? `v${work.version}` : '—'}
+          {work.pending ? <span className={`block truncate text-[12px] ${work.pending === 'changes' ? 'text-[var(--warn)]' : 'text-[var(--accent)]'}`}>{versioned(work) ? `v${work.versions[0]?.version ?? ''} ${t(`works.${work.pending}`)}` : t(`works.editPending_${work.pending}`)}</span> : null}
         </span>
         <span className="text-[13px] tabular-nums text-[var(--text-muted)]">{when(work.at)}</span>
         <span className="text-right text-[13px] tabular-nums text-[var(--text-muted)]">{number(gets)}</span>
@@ -444,9 +498,9 @@ function DeleteWorks({ works, look, onDone, onCancel }: {
     onDone(gone, t('works.deleteSome').replace('{done}', String(gone.length)).replace('{left}', String(works.length - gone.length)).replace('{why}', why));
   };
   return createPortal(
-    <div className="fixed inset-0 z-[10100] flex items-center justify-center bg-black/45 p-4 backdrop-blur-[2px]" style={{ animation: 'openfilm-rise 0.16s ease-out both' }}
+    <div className="fixed inset-0 z-[10100] flex items-center justify-center bg-[var(--dialog-shade)] p-4" style={{ animation: 'openfilm-rise 0.16s ease-out both' }}
       onMouseDown={(e) => { if (e.target === e.currentTarget && !busy) onCancel(); }} data-works-delete={works.length}>
-      <div role="dialog" aria-modal="true" aria-label={title} className="w-full max-w-[460px] rounded-[14px] border border-[var(--border)] bg-[var(--bg-raised)] p-5 shadow-[0_24px_64px_-16px_rgba(0,0,0,0.55)]">
+      <div role="dialog" aria-modal="true" aria-label={title} className="w-full max-w-[460px] rounded-[14px] border border-[var(--dialog-line)] bg-[var(--dialog-bg)] p-5 shadow-[var(--dialog-shadow)]">
         <h2 className="text-[16px] font-semibold leading-snug text-[var(--text)]">{title}</h2>
         <ul className="mt-3.5 flex flex-col gap-2">
           {works.slice(0, 3).map((w) => {
@@ -456,7 +510,7 @@ function DeleteWorks({ works, look, onDone, onCancel }: {
                 <span className="relative h-10 w-[72px] shrink-0 overflow-hidden rounded-[7px] bg-[var(--bg-hover)]">{l.cover}</span>
                 <span className="min-w-0">
                   <span className="block truncate text-[13.5px] font-medium text-[var(--text)]">{l.title}</span>
-                  <span className="block truncate text-[12px] text-[var(--text-faint)]">{t(`works.kind_${kindOf(w)}`)} · v{w.version} · {t(`works.${w.state}`)}</span>
+                  <span className="block truncate text-[12px] text-[var(--text-faint)]">{[t(`works.kind_${kindOf(w)}`), versioned(w) ? `v${w.version}` : null, t(`works.${w.state}`)].filter(Boolean).join(' · ')}</span>
                 </span>
               </li>
             );
@@ -500,6 +554,7 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
   const counted = useCounted(work, look);
   const gets = useGets()(work, look);
   const again = useAgain(work, ownSkills, onShareSkill, look.entry ?? null);
+  const stop = useStopped(work, again);
   const [tab, setTab] = React.useState<'overview' | 'versions' | 'words' | 'comments'>('overview');
   /* the work as the Community's pages name it: its words are written there */
   const entry = look.entry ?? work.entry;
@@ -512,7 +567,8 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
   const me = useMyName();
   const said = useCommentsOn(listed && entry ? [work] : [], () => look, stamp);
   const Icon = KIND_ICON[work.kind];
-  const startAgain = () => { setBusy(true); void again.start().catch((e) => toast.showError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false)); };
+  const busyWith = (run: () => Promise<void>) => { setBusy(true); void run().catch((e) => toast.showError(e instanceof Error ? e.message : String(e))).finally(() => setBusy(false)); };
+  const startAgain = () => busyWith(again.start);
   const current = work.versions.findIndex((v) => v.state === 'approved');
   /* first listed: the oldest version's day */
   const first = work.versions[work.versions.length - 1]?.at ?? work.at;
@@ -532,14 +588,14 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
           <h1>{look.title}</h1>
           <p className={studio.workLine}>
             <span className={`inline-flex items-center gap-1.5 before:h-1.5 before:w-1.5 before:rounded-full ${TONE[work.state]}`}>{t(`works.${work.state}`)}</span>
-            <span className="tabular-nums">v{work.version}</span>
-            {work.pending ? <span className={work.pending === 'changes' ? 'text-[var(--warn)]' : 'text-[var(--accent)]'}>{t(`works.pending${work.pending[0]!.toUpperCase()}${work.pending.slice(1)}`)}</span> : null}
+            {versioned(work) ? <span className="tabular-nums">v{work.version}</span> : null}
+            {work.pending ? <span className={work.pending === 'changes' ? 'text-[var(--warn)]' : 'text-[var(--accent)]'}>{versioned(work) ? t(`works.pending${work.pending[0]!.toUpperCase()}${work.pending.slice(1)}`) : t(`works.editPending_${work.pending}`)}</span> : null}
             <span>{t('works.editedAgo').replace('{when}', when(work.at))}</span>
           </p>
           <div className={studio.workActions}>
-            {again.can ? (
+            {again.can && !stop.stopped ? (
               <button type="button" disabled={busy} onClick={startAgain} className={studio.primary} data-work-again="">
-                {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <RefreshCw size={14} aria-hidden />}{work.state === 'changes' ? t('works.fix') : t('works.shareAgain')}
+                {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : versioned(work) ? <RefreshCw size={14} aria-hidden /> : <PenLine size={14} aria-hidden />}{again.label}
               </button>
             ) : null}
             {look.onView && listed ? <button type="button" onClick={look.onView} className={studio.ghost}><ArrowUpRight size={14} aria-hidden />{t('works.open')}</button> : null}
@@ -548,7 +604,20 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
           </div>
         </div>
       </section>
-      {work.state === 'changes' || work.pending === 'changes' ? (
+      {stop.stopped ? (
+        <div className={studio.changes} data-work-stopped="">
+          <b>{t('works.interruptedTitle')}</b>
+          <p>{t('works.interruptedNote')}</p>
+          <div className={studio.stoppedActions}>
+            {stop.canResume ? (
+              <button type="button" disabled={busy} onClick={() => busyWith(stop.resume)} className={studio.primary} data-work-resume="">
+                {busy ? <Loader2 size={14} className="animate-spin" aria-hidden /> : <Upload size={14} aria-hidden />}{t('works.resume')}
+              </button>
+            ) : null}
+            <button type="button" disabled={busy} onClick={() => busyWith(stop.drop)} className={studio.ghost} data-work-drop="">{t('works.dropUpload')}</button>
+          </div>
+        </div>
+      ) : work.state === 'changes' || work.pending === 'changes' ? (
         <div className={studio.changes} data-work-changes="">
           <b>{t('works.changesTitle')}</b>
           <p>{work.note ?? work.versions[0]?.note ?? t('works.changesNone')}</p>
@@ -565,7 +634,7 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
       <div className={studio.tabs} role="tablist">
         {tabs.map((k) => (
           <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => setTab(k)} data-work-tab={k}>
-            <span>{t(`works.tab_${k}`)}{k === 'versions' ? <i>{work.versions.length}</i> : k === 'comments' ? <i>{counted.comments}</i> : null}</span>
+            <span>{t(k === 'versions' && !versioned(work) ? 'works.tab_history' : `works.tab_${k}`)}{k === 'versions' ? <i>{work.versions.length}</i> : k === 'comments' ? <i>{counted.comments}</i> : null}</span>
           </button>
         ))}
       </div>
@@ -581,7 +650,7 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
               <Card title={t('studio.workInfo')} data="info">
                 <dl className={studio.info}>
                   <div><dt>{t('studio.infoKind')}</dt><dd>{t(`works.kind_${kindOf(work)}`)}{look.meta ? ` · ${look.meta}` : ''}</dd></div>
-                  <div><dt>{t('studio.infoVersion')}</dt><dd className="tabular-nums">v{work.version}</dd></div>
+                  {versioned(work) ? <div><dt>{t('studio.infoVersion')}</dt><dd className="tabular-nums">v{work.version}</dd></div> : null}
                   <div><dt>{t('studio.infoFirst')}</dt><dd>{when(first)}</dd></div>
                   <div><dt>{t('studio.infoUpdated')}</dt><dd>{when(work.at)}</dd></div>
                   {work.items ? <div><dt>{t('studio.infoItems')}</dt><dd className="tabular-nums">{work.items.toLocaleString()}</dd></div> : null}
@@ -592,7 +661,7 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
               </Card>
               {listed && entry ? (
                 <Card title={t('studio.latestComments')} data="comments" all={said && said.length > 3 ? () => setTab('comments') : undefined}>
-                  {said === null ? <p className={studio.quiet}>…</p> : said.length ? threads(said.slice(0, 3)) : <Quiet icon={MessageCircle} text={t('studio.noCommentsShort')} />}
+                  {said === null ? <p className={studio.quiet}>…</p> : said.length ? threads(said.slice(0, 3)) : <Quiet icon={ReplyIcon} text={t('studio.noCommentsShort')} />}
                 </Card>
               ) : null}
             </div>
@@ -604,7 +673,7 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
                 <span className={studio.timelineDot} aria-hidden />
                 <div className={studio.timelineBody}>
                   <p className={studio.timelineHead}>
-                    <b className="tabular-nums">v{v.version}</b>
+                    <b className="tabular-nums">{versioned(work) ? `v${v.version}` : t(i === work.versions.length - 1 ? 'works.historyFirst' : 'works.historyEdit')}</b>
                     <span>{t(`assetDrawer.submissionState_${v.state}`)}</span>
                     {i === current ? <i>{t('works.current')}</i> : null}
                     <time>{when(v.at)}</time>
@@ -616,7 +685,7 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
           </ol>
         ) : tab === 'words' && entry ? <WordsTab entry={entry} />
           : said === null ? <p className="py-6"><Loader2 size={16} className="animate-spin text-[var(--text-faint)]" aria-hidden /></p>
-            : said.length ? threads(said) : <div className={studio.empty}><MessageCircle size={22} strokeWidth={1.6} aria-hidden /><p>{t('studio.noComments')}</p></div>}
+            : said.length ? threads(said) : <div className={studio.empty}><ReplyIcon size={22} strokeWidth={1.6} aria-hidden /><p>{t('studio.noComments')}</p></div>}
       </div>
       {menu ? (
         <ContextMenu x={menu.x} y={menu.y} items={[
@@ -632,9 +701,9 @@ function WorkPage({ work, look, when, ownSkills, onShareSkill, onBack, onDeleted
 }
 
 /**
- * A work's words in every language, as its author edits them: their own language first (its words: changed, without a
- * new version, and what OpenFilm translated from them is translated again), then each other one, OpenFilm's
- * translation or theirs, each saved on its own; one of theirs given back to OpenFilm to translate.
+ * A work's words in every language: their own language first, as it is listed (changed with the work, by 编辑 or a new
+ * version, and reviewed again: River, 2026-12-10, whatever is listed goes through review), then each other one,
+ * OpenFilm's translation or theirs, each saved on its own; one of theirs given back to OpenFilm to translate.
  */
 function WordsTab({ entry }: { entry: string }) {
   const t = useT();
@@ -666,9 +735,10 @@ const BADGE: Record<WordsBy, string> = {
   none: 'bg-[var(--bg-field)] text-[var(--text-muted)]',
 };
 
-/** One language of a work's words: whose they are, each word to edit, saved on its own. */
+/** One language of a work's words: whose they are, each word to edit, saved on its own; the author's own, only read. */
 function LangWords({ entry, lang, words, onSaved }: { entry: string; lang: string; words: WorkWords; onSaved: (words: WorkWords) => void }) {
   const t = useT();
+  const own = lang === words.source;
   const said = words.langs[lang] ?? { by: {} };
   const [draft, setDraft] = React.useState<Partial<Record<EditedField, string>>>(() => Object.fromEntries(words.fields.map((f) => [f, said[f] ?? ''])));
   const [busy, setBusy] = React.useState(false);
@@ -694,6 +764,7 @@ function LangWords({ entry, lang, words, onSaved }: { entry: string; lang: strin
             className="text-[12.5px] text-[var(--text-muted)] hover:text-[var(--text)] disabled:opacity-50">{t(off ? 'words.giveBackOff' : 'words.giveBack')}</button>
         ) : null}
       </header>
+      {own ? <p className="-mt-1 mb-3 text-[12.5px] text-[var(--text-faint)]" data-words-own="">{t('words.ownLocked')}</p> : null}
       <div className="flex flex-col gap-2.5">
         {words.fields.map((f) => {
           const long = f === 'about' || f === 'description';
@@ -704,13 +775,13 @@ function LangWords({ entry, lang, words, onSaved }: { entry: string; lang: strin
               <span className="mb-1 flex items-baseline justify-between text-[12px] text-[var(--text-muted)]">
                 {/* whose this word is in this language: theirs, OpenFilm's translation, or none yet */}
                 <span className="inline-flex items-center gap-2">{t(`words.field_${f}`)}{state !== 'source' ? <span className={`rounded-full px-1.5 py-px text-[11px] font-medium ${BADGE[by(f)]}`}>{t(off && by(f) === 'none' ? 'words.by_untranslated' : `words.by_${by(f)}`)}</span> : null}</span><span className={`tabular-nums ${[...value].length > LIMITS[f] ? 'text-[var(--warn)]' : 'text-[var(--text-faint)]'}`}>{[...value].length} / {LIMITS[f]}</span></span>
-              {long ? <textarea value={value} rows={2} onChange={(e) => setDraft({ ...draft, [f]: e.target.value })} placeholder={t('words.none')} className={`${field} resize-y py-2 leading-relaxed`} />
-                : <input value={value} onChange={(e) => setDraft({ ...draft, [f]: e.target.value })} placeholder={t('words.none')} className={`${field} h-9`} />}
+              {long ? <textarea value={value} rows={2} readOnly={own} onChange={(e) => setDraft({ ...draft, [f]: e.target.value })} placeholder={t('words.none')} className={`${field} resize-y py-2 leading-relaxed ${own ? 'text-[var(--text-muted)]' : ''}`} />
+                : <input value={value} readOnly={own} onChange={(e) => setDraft({ ...draft, [f]: e.target.value })} placeholder={t('words.none')} className={`${field} h-9 ${own ? 'text-[var(--text-muted)]' : ''}`} />}
             </label>
           );
         })}
       </div>
-      {changed.length || problem ? (
+      {!own && (changed.length || problem) ? (
         <footer className="mt-3 flex items-center gap-3">
           <p className={`min-w-0 flex-1 text-[12.5px] ${problem ? 'text-[var(--warn)]' : 'text-[var(--text-faint)]'}`}>{problem ?? (lang === words.source ? t(off ? 'words.sourceNoteOff' : 'words.sourceNote') : t('words.authorNote'))}</p>
           {changed.length ? <button type="button" onClick={() => setDraft(Object.fromEntries(words.fields.map((f) => [f, said[f] ?? ''])))} className="h-8 rounded-full px-3 text-[13px] text-[var(--text-muted)] hover:text-[var(--text)]">{t('communityHome.cancel')}</button> : null}

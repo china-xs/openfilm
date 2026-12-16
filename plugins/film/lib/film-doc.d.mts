@@ -37,6 +37,11 @@ export type FilmOverride = {
   /** The element's text (only where it holds text alone). */
   text?: string;
   /**
+   * Stretches of `text` in a look of their own: characters `from` (counted from 0, a line break one) up to `to`, each
+   * drawn in a span with `style` (camelCase CSS or --custom). In order and apart.
+   */
+  runs?: FilmTextRun[];
+  /**
    * Its words animated part by part: each character, word or line wrapped and given `animation` (the film's own
    * @keyframes), starting `start` + its place in `order` × `stagger` seconds into the page.
    */
@@ -44,6 +49,9 @@ export type FilmOverride = {
   /** The clip's own entry only: seconds its picture and sound ramp up from 0 at its start, and down to 0 at its end. */
   fade?: [number, number];
 }
+
+/** A stretch of an override's words in a look of its own. */
+export type FilmTextRun = { from: number; to: number; style: Record<string, string | number> };
 
 /** A clip. Which fields it takes follows what its file is (film-doc.mjs CLIP_FIELDS). */
 export type FilmClip = {
@@ -142,7 +150,7 @@ export declare function registerEffects(win: unknown): void;
 
 export declare function readFilm(value: unknown): { doc: FilmDoc | null; problems: string[]; whole?: boolean };
 /** A film.html: the value it says (`value`, clips named), checked (`doc`), or every problem, each with its line. */
-export declare function readFilmFile(text: string): { value: FilmDoc | null; doc: FilmDoc | null; problems: string[]; layout: unknown };
+export declare function readFilmFile(text: string, sourceStarts?: Map<string, number>): { value: FilmDoc | null; doc: FilmDoc | null; problems: string[]; layout: unknown };
 /** The part of a film.html that is not its tracks: its head (stage, styles, fonts), as text. */
 export declare function filmHead(text: string): string;
 /** The film.html that says `value`, written over `before` (what did not change keeps its text). */
@@ -151,9 +159,13 @@ export declare function filmHtml(value: { stage?: { w: number; h: number }; trac
 export declare function clipTag(clip: FilmClip): string;
 export declare function parseFilm(value: unknown): FilmDoc;
 
+export declare function frameCutRate(clip: Pick<FilmClip, "attrs">): number;
 export declare function clipSpeed(clip: { src: string; speed?: unknown }): number;
 export declare function clipOutsideRanges(clip: FilmClip, ranges?: readonly [number, number][]): boolean;
-export type FilmClipSpan = { from: number; to: number; speed: number; length: number }
+export declare const MEDIA_END_TOLERANCE: number;
+export declare class MediaTrimError extends RangeError {}
+export declare function lastMediaSeek(from: number, end: number): number;
+export type FilmClipSpan = { from: number; to: number; speed: number; length: number; lastSeek?: number }
 export declare function clipSpan(clip: { src: string; time?: FilmTimeSpan; speed?: unknown }, native: number | undefined, where?: string): FilmClipSpan;
 export declare function sourceAt(span: FilmClipSpan, localSec: number, clip: { src: string; reverse?: true }, native?: number): number;
 
@@ -163,6 +175,23 @@ export declare function clipFade(clip: { overrides?: readonly unknown[] } | null
 export declare function fadeGain(local: number, length: number, fade: readonly [number, number] | null | undefined): number;
 /** Fades shortened alike to fit in `length`, or null. */
 export declare function fittedFade(fade: readonly [number, number] | null | undefined, length: number): [number, number] | null;
+/** The easings a keyframe offers, by name, as CSS. */
+export declare const EASES: { linear: string; 'ease-in': string; 'ease-out': string; 'ease-in-out': string; hold: string };
+/** How far an easing (a name of EASES, or CSS) has gone at x (0–1). */
+export declare function eased(ease: string | undefined, x: number): number;
+export declare const VOLUME_KEYS_MAX: number;
+/** The curves a volume point's stretch to the next takes: linear (written as nothing), ease-in, ease-out, ease-in-out. */
+export declare const VOLUME_EASES: readonly ['linear', 'ease-in', 'ease-out', 'ease-in-out'];
+/** A curve a volume point names (linear is none). */
+export type VolumeEase = 'ease-in' | 'ease-out' | 'ease-in-out';
+/** A volume point: `[second, level]`, and the curve of its stretch to the next when it is not linear. */
+export type VolumePoint = [number, number, VolumeEase?];
+/** A curve heard backwards: ease-in and ease-out trade places. */
+export declare function backwardsEase(ease: VolumeEase | undefined): VolumeEase | undefined;
+export declare function backwardsEase(ease: string | undefined): string | undefined;
+export declare function clipVolumeKeys(clip: { overrides?: readonly unknown[] } | null | undefined): VolumePoint[] | null;
+export declare function levelAt(points: readonly (readonly [number, number, (string | undefined)?])[] | null | undefined, x: number): number;
+export declare function clipLevels(clip: { overrides?: readonly unknown[]; reverse?: boolean } | null | undefined, span: { from: number; to: number; speed: number }): VolumePoint[] | null;
 
 export declare function pictureRect(kind: FilmClipKind | null, own: { w: number; h: number } | null | undefined, stage: { w: number; h: number }, box?: FilmBox | null): { x: number; y: number; w: number; h: number; r: number };
 /** A style attribute's declarations, in order: `[property, value]`, the property in lower case. */

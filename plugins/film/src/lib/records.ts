@@ -28,7 +28,7 @@ export type ProjectFilm = ProjectRead & {
   /** Duration in seconds from an earlier draw of the same film, when available. */
   project: ProjectRead['project'] & { duration?: number };
   text: string; rev: string; value: Film | null; doc: Film | null; problems: string[]; filmMissing?: boolean;
-  outer?: { id: string; name: string; folder: string; kind?: 'cover' | 'part' };
+  outer?: { id: string; name: string; folder: string; kind?: 'cover' | 'part' | 'timeline' };
 };
 /** A project's editor settings (plugins/film/server/project-settings.mjs). */
 export type MotionBlur = { enabled: boolean; samples: number; shutter: number };
@@ -39,7 +39,7 @@ export type Op =
   | { op: 'insert'; clip?: Partial<Clip> & { src: string }; from?: string; at?: number; after?: string; track?: number | { insert: number }; newTrack?: number; newTrackAttrs?: Track['attrs']; link?: string | null }
   | { op: 'remove'; clip: string }
   | { op: 'split'; clip: string; at: number; time: [number, number]; restTime: [number, number] }
-  | { op: 'split'; clip: string; left: Record<string, PropValue>; right: Record<string, PropValue>; rightId?: string }
+  | { op: 'split'; clip: string; left: Record<string, PropValue>; right: Record<string, PropValue>; rightId?: string; frameCut?: number }
   | { op: 'track'; track: number; field: 'locked' | 'hidden' | 'muted'; value: boolean }
   | { op: 'track-layout'; at: number; from: string[][]; to: string[][] }
   | { op: 'reorder'; from: number; to: number; clip?: string; below?: string; above?: string }

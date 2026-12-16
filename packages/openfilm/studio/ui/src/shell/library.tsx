@@ -14,10 +14,11 @@
  * in the page or none.
  */
 import { onRevealInLibrary } from '@/lib/library-reveal';
+import { FrontContext } from '@/lib/page-front';
 import * as React from 'react';
 import { api, type MediaMade } from '@/api';
 import { useLanguage, useT } from '@/i18n';
-import { HOST_PANEL_WIDTH, workspaceOrigin, type HostPanel } from '@/lib/host';
+import { hostPanelWidth, workspaceOrigin, type HostPanel } from '@/lib/host';
 import { chat } from '@/studio';
 import { BUILT_IN, fromLibrary, useLibraryIndex } from '@/lib/library';
 import type { Plugin } from '@/lib/plugins';
@@ -34,7 +35,7 @@ import type { ResourceKind } from '@/lib/resource-drag';
 import { LibraryDrawer, type LibraryActions } from '@/components/library/LibraryDrawer';
 import { PluginsWindow } from '@/components/PluginsWindow';
 import { CommunityBoundary } from '@/components/CommunityBoundary';
-import { closePlugins, openPlugins } from '@/lib/plugins-window';
+import { closePlugins, openYourSkills } from '@/lib/plugins-window';
 import { sourcesApi } from '@/lib/project-sources';
 import { MediaPool, type ImportProgress } from '@/components/MediaPool';
 import { OtherProjectMedia } from '@/components/OtherProjectMedia';
@@ -121,7 +122,7 @@ export function useLibraryShown(projectId: string, of: {
   /* another project's media (`other:<id>`, the drawer's Other projects): looked at, a file added copied in first */
   const mediaScope = asked === 'project' || asked.startsWith('other:') || !placesRead || folders.some((p) => p.path === asked) || libraryPlace ? asked : 'project';
   const switchMedia = React.useCallback((next: MediaScope) => { MEDIA_SCOPE.current = next; setMediaScope(next); }, []);
-  const [revealMedia, setRevealMedia] = React.useState<{ path: string; seq: number; highlight: boolean; done?: boolean } | null>(null);
+  const [revealMedia, setRevealMedia] = React.useState<{ path: string; seq: number; highlight: boolean; folder?: boolean; done?: boolean } | null>(null);
   const mediaRevealed = React.useCallback((seq: number) => {
     setRevealMedia((request) => request?.seq === seq && !request.done ? { ...request, done: true } : request);
   }, []);
@@ -158,6 +159,14 @@ export function useLibraryShown(projectId: string, of: {
    */
   /* a category of the library asked for from elsewhere (the Community): the drawer opens (it shows the category) */
   React.useEffect(() => onRevealInLibrary(() => openLibrary(true)), [openLibrary]);
+  const showFolder = React.useCallback((path: string) => {
+    if (!listing || typeof path !== 'string') return;
+    const rel = path.startsWith('assets/') ? path.slice('assets/'.length) : null;
+    if (rel !== null ? !listing.dirs.includes(rel) : !listing.otherDirs?.includes(path)) return;
+    openLibrary(true);
+    switchMedia('project');
+    setRevealMedia(cur => ({ path, folder: true, seq: (cur?.seq ?? 0) + 1, highlight: false }));
+  }, [listing, switchMedia, openLibrary]);
   const showFile = React.useCallback((path: string, highlight = false) => {
     const file = listing ? [...listing.pages, ...listing.files].find((f) => f.path === path) : undefined;
     if (!file) return;
@@ -171,7 +180,7 @@ export function useLibraryShown(projectId: string, of: {
   return {
     refOfFile, referOutside, onLibraryDownloadFailed, saveThings, saveFiles,
     mediaScope, switchMedia, folders, revealMedia, setRevealMedia, mediaRevealed, libraryIndex, scopedListing, savedListing, savedImport, setSavedDirectory, setSavedQuery, libraryPlace, shelf, ownPackAt, ownPackName,
-    showFile, askedInHand, libraryHere, filesTo, libraryOwner,
+    showFile, showFolder, askedInHand, libraryHere, filesTo, libraryOwner,
   };
 }
 
@@ -182,6 +191,8 @@ export function useLibraryShown(projectId: string, of: {
  */
 export function LibraryPlace({ frame }: { frame: ReturnType<typeof useProjectFrame> }) {
   const t = useT();
+  /* of a project's timelines kept in the window (lib/page-front), whether this one is in front */
+  const front = React.useContext(FrontContext);
   const library = useWiring('library')?.library;
   const {
     projectId, loaded, failure, mediaSources,
@@ -208,13 +219,15 @@ export function LibraryPlace({ frame }: { frame: ReturnType<typeof useProjectFra
     showToast(t('assetDrawer.workbenchAdded'), { label: t('assetDrawer.workbenchOpen'), run: () => showWorkbench(workbench) });
   }, [showToast, showWorkbench, t]);
   /* a project that brings skills not allowed in it yet says so as it opens, once, with the way to look at them
-     (src/skills.mjs projectSkillAllowed): nothing of them reaches an agent until then */
+     (src/skills.mjs projectSkillAllowed): nothing of them reaches an agent until then. They are looked at among the
+     person's skills, each waiting one with its own 查看并允许 (lib/plugins-window openYourSkills: the Library's 插件和技能
+     › 技能). Not the Community's 已收藏 (`mine`), its bookmarks alone, where this went until 2026-12-14 */
   React.useEffect(() => {
     if (!projectId) return;
     let live = true;
     void sourcesApi.skills(projectId).then((list) => {
       const waiting = list.filter((k) => k.waits).length;
-      if (live && waiting) showToast(t('assetDrawer.projectSkillsWaiting').replace('{n}', String(waiting)), { label: t('assetDrawer.reviewAndAllow'), run: () => openPlugins({ line: 'mine' }) });
+      if (live && waiting) showToast(t('assetDrawer.projectSkillsWaiting').replace('{n}', String(waiting)), { label: t('assetDrawer.reviewAndAllow'), run: openYourSkills });
     }, () => {});
     return () => { live = false; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -365,9 +378,10 @@ export function LibraryPlace({ frame }: { frame: ReturnType<typeof useProjectFra
             onAddSaved={filesTo ? (file) => { void requestFiles(filesTo, file.path, true); } : library ? (file) => library.add(file, true) : undefined} />
       </WorkspaceLibraryPane>
       {viewing ? <AssetViewer list={viewing.list} at={viewing.at} lang={language} onAt={(at) => setViewing({ ...viewing, at })} onClose={() => setViewing(null)} /> : null}
-      {/* the plugins, in a window of their own (lib/plugins-window opens it) */}
-      <CommunityBoundary><PluginsWindow projectId={projectId} onWorkbenchOn={workbenchOn}
-        onShowWorkbench={(plugin) => { if (plugin.workbench) { closePlugins(); showWorkbench(plugin.workbench); } }} /></CommunityBoundary>
+      {/* the plugins, in a window of their own (lib/plugins-window opens it): the window's one, drawn by the page in
+          front only (lib/page-front; each kept page drew it, the Community twice, one under the other) */}
+      {front ? <CommunityBoundary><PluginsWindow projectId={projectId} onWorkbenchOn={workbenchOn}
+        onShowWorkbench={(plugin) => { if (plugin.workbench) { closePlugins(); showWorkbench(plugin.workbench); } }} /></CommunityBoundary> : null}
     </>
   );
 }
@@ -379,9 +393,9 @@ export function LibraryPlace({ frame }: { frame: ReturnType<typeof useProjectFra
 function PanelSeam({ panel, bottom, side, workspaceLeft }: { panel: Pick<HostPanel, 'label' | 'width' | 'setWidth'>; bottom: number; side: 'left' | 'right'; workspaceLeft: number }) {
   const drag = React.useRef<{ x: number; width: number } | null>(null);
   return (
-    <div role="separator" aria-orientation="vertical" aria-label={panel.label} tabIndex={0}
+    <div role="separator" aria-orientation="vertical" aria-label={panel.label} tabIndex={0} data-host-panel=""
       className="workspace-resize-handle fixed z-[38] w-[9px] cursor-col-resize touch-none outline-none"
-      style={{ top: workspaceOrigin().top, bottom, left: side === 'right' ? `calc(100vw - ${HOST_PANEL_WIDTH} - 4px)` : `calc(${workspaceLeft}px + ${HOST_PANEL_WIDTH} - 5px)` }}
+      style={{ top: workspaceOrigin().top, bottom, left: side === 'right' ? `calc(100vw - ${hostPanelWidth()} - 4px)` : `calc(${workspaceLeft}px + ${hostPanelWidth()} - 5px)` }}
       onPointerDown={(e) => {
         if (e.button !== 0) return;
         e.preventDefault();

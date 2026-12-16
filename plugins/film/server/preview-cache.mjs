@@ -13,18 +13,20 @@
  */
 import { startRenderWorker } from './render-process.mjs';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { setPriority } from 'node:os';
 import { extname, join } from 'node:path';
 import { DEFAULT_STAGE, FILM_FILE, readFilmFile, filmHead } from '../lib/film-doc.mjs';
+import { kill, renameWithRetry } from '../lib/shared.mjs';
 import { HEADLESS_RASTER_VERSION } from 'openfilm/engine';
 import { mediaReferences, referenceSource } from 'openfilm/kernel/media-links';
 import { VISION_MODELS } from 'openfilm/kernel/vision-models';
 import { writeAtomic } from 'openfilm/kernel/server/atomic';
 import { TOOL_DIR } from 'openfilm/kernel/server/projects';
 
-/** Changing how renders are made names them anew. */
-const VERSION = ['3', ...Object.values(VISION_MODELS).map((model) => model.sha256), HEADLESS_RASTER_VERSION].filter(Boolean).join(':');
+/** Changing how renders are made names them anew (4: footage no longer lifted on a Mac, seekable.mjs asIsCopies; 5: nor
+    footage that says no colors between SD and HD, guessedColors). */
+const VERSION = ['5', ...Object.values(VISION_MODELS).map((model) => model.sha256), HEADLESS_RASTER_VERSION].filter(Boolean).join(':');
 /** Files whose change cannot change the picture. */
 const SOUNDS = new Set(['.mp3', '.wav', '.m4a', '.qta', '.aac', '.ogg', '.oga', '.opus', '.flac', '.aif', '.aiff', '.aifc', '.caf', '.weba']);
 /** Most files of a project read for its fingerprint (a folder of thousands of frames is taken as a whole beyond that). */
@@ -198,12 +200,12 @@ async function drain(make) {
       try {
         await make(job.root, job.a, job.b, job.fps, job.height, part, job.abort.signal, (ratio) => { job.ratio = ratio; });
         if (job.abort.signal.aborted) throw new Error('cancelled');
-        renameSync(part, out);
+        await renameWithRetry(part, out, job.abort.signal);
         prunePreviews(job.root, out);
-        jobs.delete(out);
+        if (jobs.get(out) === job) jobs.delete(out);
       } catch (error) {
         if (!job.abort.signal.aborted) job.reason = error instanceof Error ? error.message : String(error);
-        rmSync(part, { force: true });
+        try { rmSync(part, { force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* left */ }
         /* let go (the film changed): forgotten; failed: said, and not tried again under this name */
         if (jobs.get(out) === job) job.state = job.abort.signal.aborted ? 'waiting' : 'failed';
       }
@@ -226,7 +228,7 @@ function renderApart(root, a, b, fps, height, out, signal, progress) {
     try { if (child.pid) setPriority(child.pid, 10); } catch { /* left as it is */ }
     const cancel = () => {
       if (child.connected) child.send({ type: 'cancel' });
-      setTimeout(() => { if (child.exitCode == null && child.signalCode == null) child.kill('SIGKILL'); }, 5000).unref();
+      setTimeout(() => kill(child), 5000).unref();
     };
     signal.addEventListener('abort', cancel, { once: true });
     let settled = false;

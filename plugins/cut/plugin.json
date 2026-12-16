@@ -107,6 +107,8 @@
         ]
       },
       "showcase": {
+        "video": { "src": "recording.mp4", "poster": "recording.jpg" },
+        "pictures": ["screen.jpg"],
         "highlights": {
           "zh-CN": [
             {
@@ -244,7 +246,6 @@
       "workbench": "cut",
       "start": true,
       "web": true,
-      "fixedLayout": true,
       "history": true,
       "formerly": ["edit"],
       "blocks": [
@@ -434,9 +435,10 @@
           {
             "id": "split-all",
             "tab": "timeline",
-            "keys": ["mod+shift+b", "mod+k"],
+            "keys": ["mod+shift+b"],
             "premiere": ["mod+shift+k"],
             "fcp": ["mod+shift+b"],
+            "formerly": [["mod+shift+b", "mod+k"]],
             "title": {
               "en": "Split all tracks",
               "zh-CN": "分割所有轨道",
@@ -607,6 +609,7 @@
             "id": "toggle-linkage",
             "tab": "timeline",
             "keys": ["shift+`"],
+            "formerly": [["`", "shift+`"]],
             "title": {
               "en": "Linkage on / off",
               "zh-CN": "联动开关",
@@ -735,6 +738,19 @@
               "ja": "速度：選択したクリップ、またはフィルム全体",
               "ko": "속도: 선택한 클립 또는 필름 전체",
               "es": "Velocidad: los clips seleccionados o toda la película"
+            }
+          },
+          {
+            "id": "speed-handles",
+            "tab": "timeline",
+            "keys": ["r"],
+            "premiere": ["r"],
+            "title": {
+              "en": "Change speed by dragging edges",
+              "zh-CN": "拖动边缘变速",
+              "ja": "端をドラッグして速度を変更",
+              "ko": "가장자리를 드래그해 속도 변경",
+              "es": "Cambiar la velocidad arrastrando los bordes"
             }
           },
           {
@@ -1248,7 +1264,7 @@
           {
             "id": "copy-attrs",
             "tab": "basic",
-            "keys": ["mod+shift+c"],
+            "keys": ["mod+shift+c", "mod+alt+c"],
             "title": {
               "en": "Copy attributes",
               "zh-CN": "复制属性",
@@ -1260,7 +1276,7 @@
           {
             "id": "paste-attrs",
             "tab": "basic",
-            "keys": ["mod+shift+v"],
+            "keys": ["mod+shift+v", "mod+alt+v"],
             "premiere": ["mod+alt+v"],
             "fcp": ["mod+shift+v"],
             "title": {
@@ -1297,6 +1313,30 @@
           }
         ],
         "fixed": [
+          {
+            "id": "timeline-wheel-zoom",
+            "tab": "timeline",
+            "keys": ["alt+Wheel"],
+            "title": {
+              "en": "Zoom timeline horizontally",
+              "zh-CN": "横向缩放时间轴",
+              "ja": "タイムラインを横方向に拡大・縮小",
+              "ko": "타임라인 가로 확대·축소",
+              "es": "Ampliar o reducir la línea de tiempo"
+            }
+          },
+          {
+            "id": "timeline-wheel-pan",
+            "tab": "timeline",
+            "keys": ["shift+Wheel"],
+            "title": {
+              "en": "Scroll timeline horizontally",
+              "zh-CN": "横向滚动时间轴",
+              "ja": "タイムラインを横にスクロール",
+              "ko": "타임라인 가로 스크롤",
+              "es": "Desplazar la línea de tiempo horizontalmente"
+            }
+          },
           {
             "id": "shuttle-hold",
             "tab": "other",

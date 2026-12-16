@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { anchorTime, decodes, EASE_STEP, LONG_SOUND, easedLead, fadeSteps, fileTime, joinAt, JUMP, soundKey, soundsDue, stretchRate } from './player.ts';
-import { mediaPlays } from '../../lib/film-doc.mjs';
+import { anchorTime, decodes, EASE_STEP, LONG_SOUND, easedLead, fadeSteps, fileTime, joinAt, JUMP, nextSoundFetch, soundClockMoves, soundKey, soundsDue, stretchRate } from './player.ts';
+import { levelAt, mediaPlays, type VolumeEase } from '../../lib/film-doc.mjs';
 
 test('a sound\'s fades as ramps: where it is now, then each corner after it', () => {
   /* 4 s long, 1 s in, 2 s out */
@@ -12,6 +12,44 @@ test('a sound\'s fades as ramps: where it is now, then each corner after it', ()
   assert.deepEqual(fadeSteps(1, 4, undefined), [[1, 1]]);
   /* only a fade out: full until it starts */
   assert.deepEqual(fadeSteps(0, 2, [0, 0.5]), [[0, 1], [1.5, 1], [2, 0]]);
+});
+
+test('a sound\'s volume over its time as ramps: each point, steps between two (the line bends), times its fades', () => {
+  const levels: [number, number][] = [[1, 1], [2, 0.125]];
+  const steps = fadeSteps(0, 4, undefined, levels);
+  assert.deepEqual(steps[0], [0, 1], 'before its first point: its level');
+  assert.ok(steps.some(([u, g]) => u === 1 && g === 1), 'at the first point');
+  assert.ok(steps.some(([u, g]) => u === 2 && g === 0.125), 'at the second');
+  assert.deepEqual(steps.at(-1), [4, 0.125], 'held after the last, to its end');
+  /* between the two, many steps, each on the line */
+  const between = steps.filter(([u]) => u > 1 && u < 2);
+  assert.ok(between.length >= 30, `${between.length} steps between`);
+  for (const [u, g] of between) assert.ok(Math.abs(g - (1 - (u - 1) / 2) ** 3) < 1e-12, `${u}: ${g}`);
+  /* straight between steps, it is under a hundredth of a dB off the line anywhere */
+  for (let i = 1; i < steps.length; i++) {
+    const [u0, g0] = steps[i - 1]!, [u1, g1] = steps[i]!;
+    const mid = (u0 + u1) / 2, want = mid <= 1 ? 1 : mid >= 2 ? 0.125 : (1 - (mid - 1) / 2) ** 3;
+    assert.ok(Math.abs(20 * Math.log10((g0 + g1) / 2 / want)) < 0.01, `between ${u0} and ${u1}`);
+  }
+  /* its fades on top; started late, from where it is */
+  const faded = fadeSteps(1.5, 4, [0, 1], levels);
+  assert.equal(faded[0]![0], 1.5);
+  assert.ok(Math.abs(faded[0]![1] - 0.75 ** 3) < 1e-12);
+  assert.deepEqual(faded.find(([u]) => u === 3), [3, 0.125], 'the fade out starts at its level');
+  assert.deepEqual(faded.at(-1), [4, 0]);
+});
+
+test('a volume point\'s curve as the preview hears it: steps on the curve, straight between them within a twentieth of a dB', () => {
+  for (const ease of ['ease-in', 'ease-out', 'ease-in-out'] as const) {
+    const levels: [number, number, VolumeEase?][] = [[1, 1, ease], [2, 0.125]];
+    const steps = fadeSteps(0, 4, undefined, levels);
+    for (const [u, g] of steps) assert.ok(Math.abs(g - levelAt(levels, u)) < 1e-12, `${ease} at ${u}`);
+    for (let i = 1; i < steps.length; i++) {
+      const [u0, g0] = steps[i - 1]!, [u1, g1] = steps[i]!;
+      const want = levelAt(levels, (u0 + u1) / 2);
+      assert.ok(Math.abs(20 * Math.log10((g0 + g1) / 2 / want)) < 0.05, `${ease} between ${u0} and ${u1}`);
+    }
+  }
 });
 
 test('the film plays on a line: held at its second until its moment comes, then on at its rate', () => {
@@ -28,6 +66,26 @@ test('the sound\'s lead over the page\'s clock is eased in a little at a time, t
   assert.equal(easedLead(3.25, 3.26), 3.25 + EASE_STEP, 'further: one step toward it');
   assert.equal(easedLead(3.25, 3.24), 3.25 - EASE_STEP);
   assert.equal(easedLead(3.25, 3.25 + JUMP + 0.01), 3.25 + JUMP + 0.01, 'far off: another device, taken at once');
+});
+
+test('the next fetch follows the nearest use of each sound across edits and seeks, keeping ties in queue order', () => {
+  const clip = (at: number, stream: number) => ({ src: 'rec.mp4', stream, at, from: 0, to: 2, volume: 1, speed: 1 });
+  const sounds = [clip(0, 1), clip(10, 1), clip(20, 1), clip(12, 2), clip(12, 3)];
+  const queued = [{ src: 'removed.mp4' }, { src: 'rec.mp4#track=3' }, { src: 'rec.mp4#track=2' }, { src: 'rec.mp4' }];
+  assert.equal(nextSoundFetch(sounds, queued, 11), 3, 'the middle use is playing');
+  assert.equal(nextSoundFetch(sounds, queued, 12), 1, 'both tracks start now, track 3 was queued first');
+  assert.equal(nextSoundFetch(sounds, queued, 14), 3, 'an upcoming use comes before a past one');
+  assert.equal(nextSoundFetch(sounds.slice(0, 2), queued, 24), 3, 'a past use comes before a removed sound');
+  assert.equal(nextSoundFetch([], queued, 0), 0, 'only removed sounds remain');
+  assert.equal(nextSoundFetch(sounds, [], 0), -1);
+});
+
+test('choosing among a thousand waiting fetches reads each clip once', () => {
+  let reads = 0;
+  const queued = Array.from({ length: 1000 }, (_, i) => ({ src: `${i}.mp4` }));
+  const sounds = queued.map(({ src }, at) => ({ get src() { reads++; return src; }, at, from: 0, to: 1, volume: 1, speed: 1 }));
+  assert.equal(nextSoundFetch(sounds, queued, 720.5), 720);
+  assert.equal(reads, sounds.length);
 });
 
 test('sounds are started a few seconds ahead of the film, each once, solo leaving the others out', () => {
@@ -104,4 +162,11 @@ test('each of a file\'s sounds is fetched and kept apart (film.html\'s #track=);
   assert.equal(soundKey({ src: '/assets/rec.mp4', stream: 1 }), '/assets/rec.mp4');
   assert.equal(soundKey({ src: '/assets/rec.mp4', stream: 2 }), '/assets/rec.mp4#track=2');
   assert.notEqual(soundKey({ src: '/assets/rec.mp4', stream: 2 }), soundKey({ src: '/assets/rec.mp4', stream: 3 }));
+});
+
+test('a sound\'s clock that stands still while the page\'s goes on has stopped (the film then plays on silent)', () => {
+  assert.equal(soundClockMoves(0.25, 250), true, 'with the page');
+  assert.equal(soundClockMoves(0.2, 250), true, 'a device handing out its time in blocks');
+  assert.equal(soundClockMoves(0, 250), false, 'stopped: the device gives it no time');
+  assert.equal(soundClockMoves(0.01, 250), false, 'a block now and then is still stopped');
 });

@@ -128,7 +128,8 @@ test('project cards open on click and rename in place; desktop tabs keep switchi
     await tile.click();
     const shape = design.locator(`[data-cover-tab="${landscape.folder}"]`);
     await shape.click();
-    await shape.and(editor.locator('[aria-selected="true"]')).waitFor();
+    /* the size picked is pressed (Cut's Segmented, a group of toggle buttons since 8d2712b90) */
+    await shape.and(editor.locator('[aria-pressed="true"]')).waitFor();
     await design.locator('[data-cover-done]').click();
     await design.waitFor({ state: 'detached' });
     await tile.locator(`img[src*="path=${encodeURIComponent(landscape.folder)}"]`).waitFor();
@@ -140,7 +141,9 @@ test('project cards open on click and rename in place; desktop tabs keep switchi
     await tile.click({ button: 'right' });
     await editor.getByRole('menuitem', { name: /^Remove cover/ }).click();
     await tile.locator('img').waitFor({ state: 'detached' });
-    await listedProject.locator('img').waitFor({ state: 'detached' });
+    /* no cover chosen: the card shows the film's first frame, not the design taken away */
+    await listedProject.locator('img[src*="design="]').waitFor({ state: 'detached' });
+    await listedProject.locator('img[src*="/poster?v="]').waitFor({ state: 'attached' });
     await editor.close();
 
     await projects.getByRole('button', { name: 'Close', exact: true }).click();
@@ -223,6 +226,33 @@ test('project cards open on click and rename in place; desktop tabs keep switchi
     await field.fill('Discard desktop rename');
     await field.press('Escape');
     await tabs.getByRole('tab', { name: 'Renamed in place', exact: true }).waitFor();
+
+    // In browser Studio the library can sit over the very project being deleted.
+    const web = await browser.newPage({ locale: 'en-US' });
+    await web.goto(`${studio.origin}/projects/${project.id}?key=${studio.key}`);
+    await web.locator('[data-project-title-arrow]').click();
+    await web.getByRole('button', { name: 'All projects…' }).click();
+    await web.getByRole('option', { name: 'Renamed in place', exact: true }).click({ button: 'right' });
+    await web.getByRole('menuitem', { name: 'Delete', exact: true }).click();
+    // The gone event reaches the page while the delete response is still on its way.
+    const releaseDelete = Promise.withResolvers();
+    await web.route(`**/api/projects/${project.id}`, async route => {
+      if (route.request().method() !== 'DELETE') return route.continue();
+      const response = await route.fetch();
+      await releaseDelete.promise;
+      await route.fulfill({ response });
+    });
+    await web.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+    await web.waitForURL(url => url.pathname === '/projects', { timeout: 8000 });
+    const survivor = web.getByRole('option', { name: 'Recent only', exact: true });
+    await survivor.waitFor();
+    await web.getByRole('option', { name: 'Renamed in place', exact: true }).waitFor({ state: 'detached' });
+    await survivor.dblclick();
+    await web.waitForURL(url => url.pathname.startsWith('/projects/'));
+    const deleted = web.waitForResponse(response => response.request().method() === 'DELETE');
+    releaseDelete.resolve();
+    await (await deleted).finished();
+    await web.locator('[data-project-title-name]').filter({ hasText: 'Recent only' }).waitFor({ timeout: 8000 });
 
   } finally {
     await browser?.close();

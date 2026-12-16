@@ -24,6 +24,7 @@ import { desktopBridge, type LocalAgentId, type RosterAgent } from '@/lib/deskto
 import { agentModelSummary, agentOptions, currentAgent, effectivePrefs, offeredChoices, offeredOption, optionLabel, optionValue, shownAgents, useLocalAgents } from '@/state/local-agent-store';
 import { chatLayer } from '@/lib/chat-layer';
 import { isSpeed, menuOptions, type MenuOption } from '@/lib/agent-menu-rows';
+import { writingModel } from '@/lib/writing-menu';
 
 /** the card, wider when it lists the agents; the side menu's least width; the gap between them; the window's margin */
 const CARD_W = 236;
@@ -46,6 +47,7 @@ const MODEL_PROVIDER_ICONS = new Map<string, React.ReactNode>([
   ['google', <AgentIcon id="gemini" size={14} />],
   ['tencent', <AgentIcon id="hunyuan" size={14} />],
   ['deepseek', <AgentIcon id="deepseek" size={14} />],
+  ['minimax', <AgentIcon id="minimax" size={14} />],
 ]);
 
 type Option = MenuOption;
@@ -84,18 +86,6 @@ export function CanvasModelPicker({ triggerClassName, isolated, onSelection, ini
 export function canvasWritingModel() {
   const state = useLocalAgents.getState();
   return writingModel(state, currentAgent(state), state.prefs);
-}
-
-function writingModel(state: ReturnType<typeof useLocalAgents.getState>, agent: LocalAgentId, chosen: Parameters<typeof effectivePrefs>[0]) {
-  if (!shownAgents(state.roster).some((entry) => entry.id === agent && entry.status === 'ready')) return null;
-  const options = agentOptions({ ...state, prefs: chosen }, agent);
-  const prefs = effectivePrefs(chosen, agent, state.roster, options);
-  const picked: Record<string, string | number | boolean> = {};
-  for (const option of menuOptions(options, '').filter((row) => offeredOption(agent, state.roster, row))) {
-    const value = optionValue(options, prefs, option.id);
-    if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') picked[option.id] = value;
-  }
-  return { agent, options: picked };
 }
 
 function IsolatedModelPicker({ triggerClassName, onSelection, initial }: {
@@ -196,6 +186,8 @@ export function ModelPopover({ placement = 'bottom', align = 'start', agent: con
     if (a.status === 'checking') return t('composer.agentLoading');
     if (a.status === 'missing') return t('composer.agentNotFound');
     if (a.status === 'waiting') return t('composer.agentWaiting');
+    /* OpenFilm's service not reached a moment: asked again by itself, the chat staying with it meanwhile */
+    if (a.status === 'offline') return t('composer.agentOffline');
     return t('composer.agentSetUp');
   };
   const chooseAgent = (a: RosterAgent) => {

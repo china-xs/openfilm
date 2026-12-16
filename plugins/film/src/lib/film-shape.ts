@@ -4,7 +4,7 @@
  * and its track's flags. The preview reports what film.html can't say on its own: each clip's span on the film and
  * its source's own length and picture size (`spans`); media facts (whether a video has sound) come from probing.
  */
-import { compoundFolder } from '../../server/compound.mjs';
+import { nestedFilmSrc } from '../../server/compound.mjs';
 import type { ClipLook } from './clip-look.ts';
 import { missingStreams } from './clip-streams.ts';
 import { fileStem, filmAudioRoleOf, filmClipKind, filmDocLoc, filmSrcIsLibrary, filmSrcIsStill, filmSrcKind, filmTrackKind, type FilmClip, type FilmDoc, type FilmTrack } from './film.ts';
@@ -15,6 +15,12 @@ export type ClipSpan = {
   id: string; src: string; at: number; end: number; native: number | null; w?: number; h?: number;
   /** a page that sets no size of its own: laid out at its clip's `size`, else the stage's */
   reflows?: true;
+  /** A local script the page could not load. The preview keeps the clip's declared time. */
+  missingScript?: string;
+  /** The preview can only play the part of this trim still present in the file. */
+  trimOutside?: true;
+  /** No out point and no readable duration. Only the editor uses a placeholder. */
+  durationUnknown?: true;
   /** The source film has audible clips of its own. */
   nestedAudio?: true;
   /** a picture's look, as the film's CSS makes it (see clip-look) */
@@ -162,11 +168,13 @@ export function filmShape(
         z: -ti,
         anchor,
         ...(kind === 'mg' ? { src: clip.src } : {}),
-        ...(known?.src === clip.src && known.nestedAudio && compoundFolder(clip.src) ? { ownAudio: true } : {}),
+        ...(known?.src === clip.src && known.nestedAudio && nestedFilmSrc(clip.src) ? { ownAudio: true } : {}),
         ...(box ? { box } : {}),
         ...(size ? { size } : {}),
         ...(sourceDurMs != null && kind === 'mg' ? { sourceDurMs } : {}),
         ...(inMs ? { inMs } : {}),
+        /* a page's own speed (a video's is its footage's, below) */
+        ...(kind === 'mg' && speed !== 1 ? { speed } : {}),
       });
       if (kind === 'video') {
         /* the sounds of its file after its first with no clip linked to it (lib/clip-streams) */

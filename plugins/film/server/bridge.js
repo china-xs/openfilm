@@ -16,8 +16,9 @@
  *            { type: 'pick', x, y, seq }          what is under this stage point
  *            { type: 'shown' }            this load is shown now, over the one it replaces: say when it is on screen
  *   film   → { source: 'openfilm-film', type: 'ready', duration, width, height, sounds, spans, origin }
- *            { type: 'seeked', t, seq, seekSeq, drawn, terminal }  the seek's result, or progress while it is still pending
- *            { type: 'seek-ready', t, seq, seekSeq }    the same frame finished drawing after that limit
+ *            { type: 'seeked', t, seq, seekSeq, drawn, terminal, drew }  the seek's result, or progress while it is
+ *                                         still pending (`drew`: the seq of the last update the frame drew, 0 none)
+ *            { type: 'seek-ready', t, seq, seekSeq, drew }    the same frame finished drawing after that limit
  *            { type: 'clock', ping, now }         this page's clock (performance.now) when the ping came
  *            { type: 'played', frames, drawn, late, rendered, ms, spans }   while playing, about once a second over
  *                                         `ms`: the screen's refreshes, the film's frames drawn, the refreshes that got
@@ -42,8 +43,26 @@
   const EDITOR = __EDITOR__;
   const post = (message) => parent.postMessage({ source: 'openfilm-film', ...message }, EDITOR);
   const fail = (error) => post({ type: 'error', message: String(error?.message ?? error ?? 'the film failed') });
-  window.addEventListener('error', (e) => fail(e.error ?? e.message));
-  window.addEventListener('unhandledrejection', (e) => fail(e.reason));
+  /* the page's own errors (one of its scripts', a promise nobody waited on) fail the film only when it never comes
+     up: its script stopped before it set window.film, or it was not up long after. One that comes up drew in spite of
+     them, and an error of a frame it cannot draw is said where that frame is drawn (fail, below). Said for each of
+     them, the editor showed the last version for this one, as if the change had been taken back (River, 2026-12-04) */
+  let early = null;
+  let settling = null;
+  const failEarly = () => { if (!up && early) fail(early); };
+  /* looked at a moment after the page loaded (a module that awaits something sets window.film later): no film, it
+     failed; a film that has not come up long after, the error is why */
+  const settle = () => {
+    settling ??= setTimeout(() => (window.film ? whileDrawn(BEHIND_WAIT_MS, failEarly) : failEarly()), PAGE_ERROR_GRACE_MS);
+  };
+  const pageError = (error) => {
+    if (up) { console.warn('film page:', error); return; }
+    early ??= error ?? 'the film failed';
+    if (document.readyState === 'complete') settle();
+  };
+  window.addEventListener('error', (e) => pageError(e.error ?? e.message));
+  window.addEventListener('unhandledrejection', (e) => pageError(e.reason));
+  window.addEventListener('load', () => { if (early) settle(); });
   /* the page's real clock: the host holds performance.now() at a frame's t while it draws one (plugins/film/lib/host.mjs) */
   const clock = () => (window.filmHost?.now ?? performance.now.bind(performance))();
 
@@ -106,8 +125,41 @@
   /* a drag's frame drawn with a page left out (the timeline's watch says 'partial') */
   const partialFrame = Symbol('partial frame');
   /* a load of the film behind the one shown: the editor swaps it in at its first picture, so that picture is waited
-     for whole (its videos' files loaded, sought there), up to this long; let go sooner, it swapped in black */
-  const BEHIND_WAIT_MS = 20_000;
+     for whole (its videos' files loaded, sought there), up to this long; let go sooner, it swapped in black. Longer
+     than the film's own waits (lib/timeline.mjs: a page's pictures and fonts PAGE_LOAD_MS, a video's file LOAD_MS, 30 s
+     each), so one of them that never comes is the film's to settle: a page drawn without it, a video named in its
+     error. At 20 s a page whose font or picture never loaded (a web font blocked where the person is) failed the
+     film's update first, "The new film did not draw its first frame in time.", and Export was refused for it (people,
+     2026-12-02) */
+  const BEHIND_WAIT_MS = 35_000;
+  const PAGE_ERROR_GRACE_MS = 1000;
+  /*
+   * `done` once the page has been drawn for `ms`: time passes for it only while the screen refreshes the page. A page
+   * out of sight draws nothing (the desktop app's tab behind the one in front: apps/desktop main.mjs; a window hidden),
+   * nor the film's first frame where it waits for the page to draw it (a video coming on, lib/timeline.mjs), and is
+   * drawn once the page is in sight again. Counted on the clock, a load behind the picture of a tab behind failed after
+   * 35 s, an agent's change or the film loaded again for a larger viewer, and the tab came back to the version before
+   * under "this change could not be drawn", until it was opened again (a person on 0.5.3: after each change by the AI the preview
+   * showed the film before it until reopened; River, 2026-12-06, on Dev: it said so though nothing was done). Returns a stop.
+   */
+  const DRAWN_TICK_MS = 250;
+  const whileDrawn = (ms, done) => {
+    let left = ms;
+    let drew = false;
+    let raf = 0;
+    let timer = 0;
+    const seen = () => { drew = true; raf = 0; };
+    const tick = () => {
+      if (drew) left -= DRAWN_TICK_MS;
+      if (left <= 0) { raf = 0; done(); return; }
+      drew = false;
+      raf ||= requestAnimationFrame(seen);
+      timer = setTimeout(tick, DRAWN_TICK_MS);
+    };
+    raf = requestAnimationFrame(seen);
+    timer = setTimeout(tick, DRAWN_TICK_MS);
+    return () => { clearTimeout(timer); if (raf) cancelAnimationFrame(raf); };
+  };
   let drawing = false;
   let next = null;
   let currentSeek = null;
@@ -118,8 +170,11 @@
   let refreshStill = false;
   /* the moment last asked for (drawn, being drawn or waiting): what an edit changed in place is drawn at */
   let asked = 0;
+  /* the seq of the last update changed in place: a frame begun after it draws the film as that update left it (a seek
+     is drawn at once, an update once its change is made, so a seek sent after one can be drawn before it) */
+  let applied = 0;
   const isCurrent = (seek) => currentSeek === seek && !line;
-  const seekResult = (seek, ready, extra = {}) => post({ type: 'seeked', t: seek.t, seq: seek.seq, seekSeq: seek.seekSeq, drawn: ready, ...extra });
+  const seekResult = (seek, ready, extra = {}) => post({ type: 'seeked', t: seek.t, seq: seek.seq, seekSeq: seek.seekSeq, drawn: ready, drew: seek.drew ?? 0, ...extra });
   const tryCachedSeek = (seek) => {
     if (!isCurrent(seek) || seek.behind || seek.liveDrawn) return null;
     if (seek.cache === undefined) {
@@ -152,6 +207,7 @@
     try {
       const f = await loaded;
       if (!f) { drawing = false; return; }
+      if (seek) seek.drew = applied;
       /* a person is watching: the timeline draws for them (a scrub does not wait for its videos to be composited); a
          page on its own draws its frame. A load behind the picture draws its first frame whole, as an exact frame is
          (its videos on screen, its pages drawn): drawn for a watcher, it was swapped in white, then without its pages,
@@ -162,13 +218,18 @@
       const passing = (seek ?? currentSeek)?.scrub && !(seek ?? currentSeek).rested;
       const drawingFrame = Promise.resolve(!watch || behind ? drawn(f, t) : passing ? watch(t, null, { scrub: true }) : watch(t));
       let timer;
+      let stopWait;
       let cacheTimer;
       let completed;
       try {
         const wait = behind ? BEHIND_WAIT_MS : seek?.scrub && watch ? SCRUB_DRAW_MS : FRAME_WAIT_MS;
         const waiting = [
           drawingFrame.then((ready) => (ready === 'partial' ? partialFrame : ready !== false)),
-          new Promise((done) => { timer = setTimeout(() => done(pendingFrame), wait); }),
+          /* behind the picture, the page may be out of sight: its wait is of the page drawn (whileDrawn) */
+          new Promise((done) => {
+            if (behind) stopWait = whileDrawn(wait, () => done(pendingFrame));
+            else timer = setTimeout(() => done(pendingFrame), wait);
+          }),
         ];
         if (watch && seek && !behind) {
           cacheTimer = setTimeout(() => { tryCachedSeek(seek); }, SCRUB_DRAW_MS);
@@ -179,7 +240,7 @@
         }
         completed = await Promise.race(waiting);
         if (completed !== true && completed !== partialFrame && seek?.publish) throw new Error('The new film did not draw its first frame in time.');
-      } finally { clearTimeout(timer); clearTimeout(cacheTimer); yieldLiveDraw = null; yieldScrubDraw = null; }
+      } finally { clearTimeout(timer); stopWait?.(); clearTimeout(cacheTimer); yieldLiveDraw = null; yieldScrubDraw = null; }
       if (seek) {
         if (completed === true || completed === partialFrame) {
           /* a drag's frame with a page left out is drawn, and is not the whole picture: a render of the moment may
@@ -194,7 +255,7 @@
               if (!isCurrent(seek)) return;
               if (ready === false) { failSeek(seek); return; }
               if (ready !== 'partial') seek.liveDrawn = true;
-              if (!seek.cached) post({ type: 'seek-ready', t, seq: seek.seq, seekSeq: seek.seekSeq });
+              if (!seek.cached) post({ type: 'seek-ready', t, seq: seek.seq, seekSeq: seek.seekSeq, drew: seek.drew ?? 0 });
             }, () => failSeek(seek));
           }
         } else if (completed === false) failSeek(seek);
@@ -354,6 +415,7 @@
     if (m.type === 'update') {
       let inPlace = false;
       try { inPlace = Boolean(await editor()?.update(m.film, m.head)); } catch { inPlace = false; }
+      if (inPlace) applied = Math.max(applied, Number(m.seq) || 0);
       post({ type: 'updated', seq: m.seq, inPlace, ...(inPlace ? facts(f) : {}) });
       /* the moment asked for, drawn again as the film is now; not the last one drawn, which is older while a draw
          is still going (the first one, as the film comes up): the picture went back there, the playhead stayed.

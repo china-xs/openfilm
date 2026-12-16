@@ -692,6 +692,14 @@ const FULL = /maximum number of custom voices|voice_limit_reached|voice limit|to
 export const sampleVoiceName = (scope, sampleSha256) => `${SAMPLE_PREFIX}${createHash('sha256').update(scope).update('\0').update(sampleSha256).digest('hex').slice(0, 32)}`;
 
 /**
+ * Whether a voice of the account is a recording's clone (`sampleVoiceName`). Such a voice is spoken by sending its
+ * recording again (`--voice-sample`), never chosen by name, so a service's voice list leaves it out. On an account
+ * that speaks for many people (OpenFilm's cloud) it is someone else's voice.
+ * @param {string} name
+ */
+export const isSampleVoice = (name) => /^openfilm-[0-9a-f]{32}$/.test(name);
+
+/**
  * The voice of a recording a run brings (`--voice-sample`, a WAV): cloned at the provider the first time, then found
  * there by its name (`sampleVoiceName`). The clone is kept as long as there is room: when the account has none, the
  * one spoken in longest ago (or, not known here, made longest ago) gives way; cloning it again costs nothing.
@@ -735,6 +743,19 @@ export async function forgetSampleVoice(ctx, clones, voiceId) {
 export const billedBy = (/** @type {string} */ service) => ({ note: `billed by ${service} to your key` });
 
 /**
+ * A language code's name in English with the code after it ("German (de)", "Traditional Chinese (zh-TW)"): what a
+ * translation is asked for in, so a model need not guess a code. The code alone when it names nothing known.
+ * @param {string} code
+ */
+export function languageForPrompt(code) {
+  /* zh-CN and zh-TW name a script, not a country, here (simplified and traditional characters) */
+  const named = /^zh(-CN|-SG|-Hans)?$/i.test(code) ? 'zh-Hans' : /^zh-(TW|HK|MO|Hant)$/i.test(code) ? 'zh-Hant' : code;
+  let name = null;
+  try { name = new Intl.DisplayNames(['en'], { type: 'language', fallback: 'none' }).of(named) ?? null; } catch { /* not a code */ }
+  return name ? `${name} (${code})` : `the language with the code "${code}"`;
+}
+
+/**
  * Subtitle translation's instruction: one request for all the lines (strings, or `{ text }`), the answer as
  * `{ "lines": [...] }` with exactly one translated line per line given, in order (the lines keep their own times).
  */
@@ -743,18 +764,21 @@ export function translationAsk(/** @type {unknown} */ lines, /** @type {unknown}
   const target = text(language);
   if (!target) throw new Error('translate needs a language.');
   if (!texts.length) throw new Error('translate needs lines.');
-  /* a post or a comment: each string a paragraph of it, its Markdown kept as it is */
+  const into = languageForPrompt(target);
+  /* a post or a comment: each string a paragraph of it, its Markdown kept as it is. Said so a model that does not
+     think first still translates them all: told that a string already in the language stays, or to keep names, it
+     kept whole English sentences full of names (DeepSeek V4.1 Flash, thinking off, 2026-12-02) */
   if (kind === 'text') {
     return {
       count: texts.length,
-      system: `Translate each string into the language with the code "${target}". Keep Markdown, links, code, names and emoji as they are. `
-        + `Answer with JSON only: {"lines": [string, ...]} holding exactly ${texts.length} strings, in order. A string already in that language stays as it is.`,
+      system: `The strings below are in one language or several. Rewrite every one of them in ${into}: each string you give back must read in ${into}. `
+        + `Keep Markdown, links, code, product names and emoji as they are. Answer with JSON only: {"lines": [string, ...]} holding exactly ${texts.length} strings, in order.`,
       user: JSON.stringify({ language: target, lines: texts }),
     };
   }
   return {
     count: texts.length,
-    system: `You translate video subtitles into the language with the code "${target}". Answer with JSON only, no other text: `
+    system: `You translate video subtitles into ${into}. Answer with JSON only, no other text: `
       + `{"lines": [string, ...]} holding exactly ${texts.length} strings, the i-th being the translation of the i-th line given. `
       + 'Keep each line\'s meaning in its own line: never merge, split, drop or reorder lines. Keep names as they are. Add no notes.',
     user: JSON.stringify({ language: target, lines: texts }),

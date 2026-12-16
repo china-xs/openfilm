@@ -20,7 +20,7 @@
  */
 import * as React from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronRight } from 'lucide-react';
+import { Check, ChevronRight, CircleHelp } from 'lucide-react';
 
 import { MENU_EDGE, menuPosition, menuStep } from '../lib/menu-position';
 import { tidySeparators } from '../lib/menu-separators';
@@ -37,6 +37,8 @@ export interface ContextMenuItem {
   hint?: string;
   /** A line under the label, in smaller type: what happens, or where to undo it (Hide row: where it comes back). */
   note?: string;
+  /** What it means, behind a (?) after the label, shown as the pointer rests on it (a menu's Pin to top explains itself so). */
+  help?: string;
   /** Shortcut, drawn on the right. */
   shortcut?: string;
   /** Currently selected (the check mark in a sort list). `false` still reserves the space, to line up with checked items. */
@@ -71,6 +73,7 @@ export function ContextMenu({
   align = 'start',
   flipTo,
   trigger,
+  container,
 }: {
   /** Where it opens: the pointer, or the corner of the button it hangs from. */
   x: number;
@@ -93,6 +96,11 @@ export function ContextMenu({
   flipTo?: number;
   /** The button that opened it: a press on it is not an outside click (the button toggles the menu itself). */
   trigger?: React.RefObject<HTMLElement | null>;
+  /**
+   * Where it is drawn when not on the page's body: the element shown full screen it was opened in (a film's player),
+   * for nothing outside that element is drawn then.
+   */
+  container?: Element | null | undefined;
 }) {
   const items = React.useMemo(() => tidySeparators(given), [given]);
   const ref = React.useRef<HTMLDivElement | null>(null);
@@ -358,6 +366,11 @@ export function ContextMenu({
                   <span className="truncate">{entry.label}</span>
                   <span className="of-menu-sub whitespace-normal">{entry.note}</span>
                 </span>
+              ) : entry.help ? (
+                <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                  <span className="truncate">{entry.label}</span>
+                  <span className="of-menu-help" title={entry.help} aria-label={entry.help} role="img"><CircleHelp aria-hidden /></span>
+                </span>
               ) : (
                 <span className="min-w-0 flex-1 truncate">{entry.label}</span>
               )}
@@ -412,6 +425,6 @@ export function ContextMenu({
         </div>
       ) : null}
     </>,
-    document.body,
+    container ?? document.body,
   );
 }

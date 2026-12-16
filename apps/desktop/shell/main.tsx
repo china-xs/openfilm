@@ -2,7 +2,7 @@
  * The app's window: Studio's editor, as the open-source Studio is (its App, unchanged), and the chat in the column
  * Studio leaves for it (lib/host.ts `panel`). One page, one theme, one layer of dialogs over both.
  */
-import { host } from './bridge';
+import { host, ownWindow } from './bridge';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { App } from 'openfilm/studio-ui/App.tsx';
@@ -11,10 +11,16 @@ import { SignInDialog } from 'openfilm/studio-ui/components/SignInDialog.tsx';
 import { applyStudioHost } from 'openfilm/studio-ui/lib/host.ts';
 import { mountChat } from '../chat/src/mount';
 import { CanvasModelPicker, canvasWritingModel } from '../chat/src/components/ModelPopover';
+import { loadWritingMenu, watchWritingMenu, writingMenu } from '../chat/src/lib/writing-menu';
 import './shell.css';
 import '../chat/src/chat.css';
 
-host.canvasWriting = { Picker: CanvasModelPicker, selection: canvasWritingModel };
+host.canvasWriting = {
+  Picker: CanvasModelPicker,
+  selection: canvasWritingModel,
+  menu: { read: writingMenu, subscribe: watchWritingMenu, load: loadWritingMenu },
+};
 applyStudioHost();
 createRoot(document.getElementById('root')!).render(<StrictMode><FocusNav /><App /><SignInDialog /></StrictMode>);
-void mountChat(document.getElementById('of-chat')!);
+/* an editor in a window of its own (src/workbench-windows.mjs) has no chat: the main window's is the project's */
+if (!ownWindow) void mountChat(document.getElementById('of-chat')!);

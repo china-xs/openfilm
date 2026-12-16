@@ -47,8 +47,8 @@ test("the chat's menu reads the person's models by their names, each picked by i
 });
 
 test('what Pi does reads in the chat as Codex\'s did: a command\'s kind and title, a file\'s path, the result\'s text and pictures', () => {
-  assert.deepEqual(toolCall('bash', { command: 'openfilm look' }), { kind: 'execute', title: 'openfilm look', rawInput: { command: 'openfilm look' } });
-  assert.deepEqual(toolCall('powershell', { command: 'openfilm look' }), { kind: 'execute', title: 'openfilm look', rawInput: { command: 'openfilm look' } });
+  assert.deepEqual(toolCall('bash', { command: 'openfilm film look' }), { kind: 'execute', title: 'openfilm film look', rawInput: { command: 'openfilm film look' } });
+  assert.deepEqual(toolCall('powershell', { command: 'openfilm film look' }), { kind: 'execute', title: 'openfilm film look', rawInput: { command: 'openfilm film look' } });
   assert.deepEqual(toolCall('read', { path: 'film.html' }), { kind: 'read', title: 'Read film.html', rawInput: { path: 'film.html' } });
   assert.equal(toolCall('write', { path: 'a.html' }).kind, 'edit');
   assert.deepEqual(toolContent({ content: [{ type: 'text', text: 'ok' }, { type: 'image', data: 'AA', mimeType: 'image/png' }] }), [
@@ -117,21 +117,19 @@ test('why a turn failed, in plain words: a service that sent nothing in time, a 
   const disconnected = 'The connection to the model service was interrupted. Continue to pick up this task.';
   assert.equal(failureText('Connection error.'), disconnected);
   assert.equal(failureText('terminated'), disconnected);
-  assert.equal(retryNotice({ errorMessage: 'Connection error.' })._meta.openfilm.noticeKey, 'composer.modelConnectionRetry');
 });
 
-test('a model service tried again, as a notice: one that sent nothing in time in plain words, else with what Pi said', () => {
-  assert.deepEqual(retryNotice({ type: 'auto_retry_start', attempt: 1, maxAttempts: 1, delayMs: 2000, errorMessage: 'Request timed out.' }), {
-    sessionUpdate: 'notice', severity: 'warning', title: 'The model request timed out; trying again (1 of 1).', description: 'Request timed out.',
-  });
-  assert.deepEqual(retryNotice({ type: 'auto_retry_start', attempt: 1, maxAttempts: 2, delayMs: 2000, errorMessage: '503 Service Unavailable' }), {
-    sessionUpdate: 'notice', severity: 'warning', title: 'The model service failed; trying again (1 of 2).', description: '503 Service Unavailable',
-  });
+test('a model service tried again says nothing in the chat: only the failure after the last try is shown', () => {
+  for (const errorMessage of ['Connection error.', 'terminated', 'Request timed out.', '503 Service Unavailable', '524 {"error_name":"origin_response_timeout"}', '']) {
+    assert.equal(retryNotice({ type: 'auto_retry_start', attempt: 1, maxAttempts: 2, delayMs: 2000, errorMessage }), null, errorMessage);
+  }
 });
 
-test("each of the person's models reads pictures as Pi does (2000 px, 4.5 MB at most), and a request carries 32 MB of them", () => {
-  const [model] = modelsJson([own('a')]).providers[providerOf('a')].models;
-  assert.equal(model.inputLimits, undefined, 'Pi\'s own picture limits');
+test("each model has Pi encode its pictures once at 1568 px and 512 KB at most (Pi's values for a model that sees), and a request carries 32 MB of them", () => {
+  const json = modelsJson([own('a', modelEffort(['auto', 'high'], 'high'))]);
+  for (const provider of [providerOf('a'), THINKING(providerOf('a'))]) {
+    assert.deepEqual(json.providers[provider].models[0].inputLimits, { images: { resize: { maxWidth: 1568, maxHeight: 1568, maxBytes: 512 * 1024, jpegQuality: 75 } } }, provider);
+  }
   assert.equal(IMAGE_BUDGET, 32 * 1024 * 1024);
 });
 
@@ -227,11 +225,9 @@ test('the byte guard includes UTF-8 text, system and tools, and leaves space for
   assert.equal(fitImages([{ role: 'user', content: [{ type: 'image', data: 'x'.repeat(20) }] }], 0).kept, 0, 'a picture too large by itself is omitted');
 });
 
-test('Cloudflare and model gateway timeouts show a short message while diagnostics retain the original error', () => {
+test('Cloudflare and model gateway timeouts fail with a short message while diagnostics retain the original error', () => {
   const errorMessage = '524 {"error_name":"origin_response_timeout", "ray_id":"example"}';
-  const notice = retryNotice({ errorMessage });
-  assert.match(notice.title, /took too long to respond/);
-  assert.equal(notice.description, undefined);
+  assert.equal(retryNotice({ errorMessage }), null, 'tried again without a word');
   assert.equal(failureText('504 {"error":{"code":"upstream_timeout"}}'), 'The model service took too long to respond. Try again or switch models.');
   assert.throws(() => stopReason({ stopReason: 'error', errorMessage }), (e) => {
     assert.equal(e.details, errorMessage);

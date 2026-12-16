@@ -57,10 +57,15 @@ where, and CSS that says how each looks. A page draws a shot.
     microphone and the computer's sound apart): an `<audio>` of it plays its first, or the one its fragment names by
     number, as Media Fragments name a track: `#track=2`, with a part `#t=12,15&track=2`. A `<video>`'s own sound is
     its first.
+    For video and audio, an explicit out point may exceed the measured duration by up to 50 ms of source time
+    to account for rounding and container timing. The in point must be inside the file. The cut stays at the
+    written time and the picture holds its last available frame until the cut.
   - `id`: unique across the film; without it, the file's name.
   - `at`: where it starts on the film, in seconds from 0 (default 0).
-  - `speed` on videos and sounds: the playback rate, 0.1 to 100, sound keeping its pitch. The clip lasts
-    `(out − in) / speed` on the film.
+  - `speed` on videos, sounds and pages: the playback rate, 0.1 to 100, sound keeping its pitch. The clip lasts
+    `(out − in) / speed` on the film. A page is asked for its seconds that much faster (below); a film in the film
+    plays its picture and its sounds so. The clip's own animation (its `animation`, its fades) is on the film's time,
+    as it is at any speed.
   - `reverse` on `<video>`: plays its picture and embedded sound from the end of the source interval to its start.
     The source interval is still written as `#t=in,out` in ascending order, and the clip keeps its duration.
   - `volume` on videos and sounds: linear gain, 1 the file's own level; `muted` is 0.
@@ -140,7 +145,11 @@ where, and CSS that says how each looks. A page draws a shot.
     `--name`, applied with priority; an `animation` there plays the film's own `@keyframes`, which the host puts in
     the page, on the page's time like the page's own animations), `text`
     (replaces the element's own text: all of it when it has no child elements or only `<br>`s, a line break in `text`
-    being a `<br>`; with other inline children, its first run of text, the children kept), `lock` (`true`: an editor keeps the element from being selected or moved; it changes
+    being a `<br>`; with other inline children, its first run of text, the children kept), `runs` (with `text`: some of
+    its characters in a look of their own, `[{ "from": 0, "to": 2, "style": { "fontFamily": "ZCOOL KuaiLe",
+    "fontSize": "1.5em", "color": "#ffd400" } }]`, each stretch the characters `from` up to `to`, counted from 0 as the
+    text's characters with a line break one of them, in order and apart, drawn in a `<span>` of its own with `style` as
+    an entry's style is; `em` is of the element's own size), `lock` (`true`: an editor keeps the element from being selected or moved; it changes
     nothing in the picture), `split` (its words animated part by part: `{ "by": "char" | "word" | "line",
     "animation": "rise .5s ease-out both", "stagger": 0.04, "start": 0, "order": "forward" | "reverse" | "center" |
     "random" }`, each character, word or line wrapped by the host and given `animation`, the film's own `@keyframes`,
@@ -148,13 +157,24 @@ where, and CSS that says how each looks. A page draws a shot.
     one, on any clip, is the clip's own: `fade: [in, out]`,
     seconds (0 or more, to the millisecond, together no longer than the clip): its picture's opacity and its sound's
     gain ramp linearly from 0 to 1 over its first `in` seconds and from 1 to 0 over its last `out` seconds, times its
-    own opacity and volume (as its animation has its opacity at that moment).
-  - `alt`, `title`, `lang`, `dir`, `data-*` and `aria-*` are kept and say nothing to the film.
-- Times (`at`, the fragment's) are seconds to the millisecond: a host rounds them to three decimals as it reads them,
-  and an editor writes no more (no frame shows a finer difference). Each is rounded alone, so clips on a track that
-  overlap by a millisecond or less touch.
-- A page clip: the host calls the page's `frame` with the clip's local time `in + (t − at)`, holding the page's
-  last frame when the clip runs past the page's `duration`.
+    own opacity and volume (as its animation has its opacity at that moment). On a video or a sound it may also hold
+    `volume`, the clip's volume over its time: `{ "volume": [[12, 1], [13.5, 0.25], [16, 1]] }`, points of a second of
+    its file (as `#t=` counts them, so a point stays on the sound it is on when the clip is trimmed, slowed, reversed or
+    cut) and a level (linear gain as the `volume` attribute, 0 silent), in order of time, at most 1000. The clip is at
+    its first point's level before it and its last one's after it; between two its level goes from one to the next
+    with its cube root changing at a steady rate (close to a steady change in decibels, and reaching silence), times
+    its `volume` and its fades. A point may name the curve of its stretch to the next as a third element,
+    `[13.5, 0.25, "ease-in"]`: `ease-in` (starts slow), `ease-out` (ends slow) or `ease-in-out` (both), the CSS
+    easings of those names (`cubic-bezier(0.42, 0, 1, 1)`, `cubic-bezier(0, 0, 0.58, 1)`,
+    `cubic-bezier(0.42, 0, 0.58, 1)`); the cube root then goes from one level to the next as that easing goes, over the
+    file's seconds as they play forward (a reversed clip hears each curve backwards). Without one the stretch is linear;
+    a last point's curve says nothing.
+  - `alt`, `title`, `lang`, `dir`, `data-*` and `aria-*` are kept. The editor frame-cut marker below controls time precision.
+- The editor marks both halves of a cut made on a project frame with `data-openfilm-frame-cut` set to the project rate in frames per second. Preserve the digits of the clip placement and source fragment. A computed clip end within floating-point arithmetic error of this grid lies on that frame.
+- On video or audio, a source fragment may give a frame timestamp exactly or rounded to the nearest nanosecond. Its frame time is preserved for 24, 25, 30, 48, 50, 60, 100 and 120 fps, and the 1000/1001 rates of 24, 30, 48, 60 and 120 fps. A value already given in whole milliseconds keeps that exact time, even just before a source frame begins.
+- Other unmarked times, including timeline placement (`at`), use millisecond precision. A host rounds each time separately as it reads it. Rounding a source trim across a physical frame boundary can change the visible picture. On one track, clips that overlap by at most one millisecond count as touching.
+- A page clip: the host calls the page's `frame` with the clip's local time `in + (t − at) × speed`, holding the
+  page's last frame when the clip runs past the page's `duration`.
 - Anything else is an error: a host reads film.html strictly, so a misspelled attribute or a stray element is
   reported, at its line, not ignored. The reference reading is `plugins/film/lib/film-doc.mjs`.
 - The film's sound is its sound clips and the sound of its video clips, each unless its volume is 0 or its track is
@@ -180,7 +200,8 @@ not move it. The host mixes and encodes the sound; it never records it from the 
 
 A film can be a clip of another: `<iframe src="parts/intro/film.html">`, a film.html in a folder of its own, its
 `src` relative to it. Its picture is a page's; its sound is heard in the film that holds it, each of its sounds where
-the clip plays that part of it, at its volume times the clip's, the clip's fades on the ones at its edges.
+the clip plays that part of it, at its volume times the clip's, the clip's fades on the ones at its edges, at its
+speed times the clip's.
 
 Timing that follows sound (beats, onsets, word timings) is data, not API: precompute it into files the page reads
 during `ready`. Hosts MAY provide tools that write such files.
@@ -229,7 +250,7 @@ window.film = {
 The frame rate is not the page's: a film is timed in seconds, and the rate is chosen when it is rendered.
 
 `how` is `{ sample, samples, preview }`. A host that averages several pictures into one frame (motion blur:
-`openfilm render --blur`) asks for each of them, `sample` 0 to `samples − 1`, each at its own moment of the frame's
+`openfilm film render --blur`) asks for each of them, `sample` 0 to `samples − 1`, each at its own moment of the frame's
 shutter; otherwise it asks for sample 0 of 1. `preview` is true when the picture is for a quick look (an editor's
 preview, a thumbnail, a check) rather than the film's own: a page may then draw it more cheaply (fewer samples, a
 coarser step), the same picture only rougher. A page called with `t` alone (by a host that does not say, or by its own
@@ -344,7 +365,8 @@ From the first frame it draws, a host holds the page's clocks at the frame's `t`
 `requestAnimationFrame` timestamps read `t` in milliseconds, `Date` reads `t` after the epoch 2026-01-01T00:00:00Z,
 CSS and Web Animations the page left running stand at `t` (a CSS transition, whose progress is history, is
 finished), and `Math.random` restarts from a seed of `t` and the sample (of `t` alone for sample 0; while loading it
-runs from a fixed seed). Before the first frame (`ready`, loading) the page runs on real time. The reference host's
+runs from a fixed seed). Before the first frame (`ready`, loading), elapsed time and timers advance normally. The first
+calendar read (`Date.now()`, `new Date()` or `Date()`) starts at the film epoch, then advances by elapsed time. The reference host's
 prelude is `FILM_CLOCK` in `plugins/film/lib/host.mjs`: `filmHost.time(t, sample)` before `frame(t, how)`, `filmHost.settle(t)`
 after it.
 
